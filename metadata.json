@@ -1,0 +1,8 @@
+{
+  "name": "Remix Terminal",
+  "description": "A platform for developers to securely store, manage, and version control their AI-generated code and prompts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

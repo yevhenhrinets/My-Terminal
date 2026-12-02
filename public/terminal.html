@@ -1,0 +1,1095 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="0">
+    
+    <title>Cloud Terminal</title>
+    
+    <link rel="manifest" href="/manifest.json?v=20261202_1">
+    <meta name="theme-color" content="#0f172a">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Terminal">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+    <link rel="icon" type="image/svg+xml" href="/icon.svg">
+    
+    <link rel="stylesheet" href="/style.css?v=20261202_1">
+
+    <!-- 1. Библиотеки Supabase и JSZip для локального хранилища и ZIP-экспорта -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+    <script src="/local-fs.js?v=20261202_1"></script>
+    <!-- 2. Ключи -->
+    <script src="/api.js?v=20261202_1"></script>
+    <!-- 3. Ядро и утилиты -->
+    <script src="/registry.js?v=20261202_1"></script>
+    <script src="/helpers.js?v=20261202_1"></script>
+    <script src="/localization.js?v=20261202_1"></script>
+    <script src="/missions-store.js?v=20261202_1"></script>
+    
+    <!-- 4. Плагины команд (добавлен суффикс версии для принудительного сброса кэша) -->
+    <script src="/commands-actions.js?v=20261202_1"></script>
+    <script src="/commands/system.js?v=20261202_1"></script>
+    <script src="/commands/timers.js?v=20261202_1"></script>
+    <script src="/commands/inventory.js?v=20261202_1"></script>
+    <script src="/commands/add.js?v=20261202_1"></script>
+    <script src="/commands/missions.js?v=20261202_1"></script>
+    <script src="/commands/history.js?v=20261202_1"></script>
+    <script src="/commands/show.js?v=20261202_1"></script>
+    <script src="/commands/read.js?v=20261202_1"></script>
+    <script src="/commands/edit.js?v=20261202_1"></script>
+    <script src="/commands/del.js?v=20261202_1"></script>
+    <script src="/commands/pin.js?v=20261202_1"></script>
+    <script src="/commands/unpin.js?v=20261202_1"></script>
+    <script src="/commands/auth.js?v=20261202_1"></script>
+    <script src="/commands/lang.js?v=20261202_1"></script>
+    <script src="/commands/trash_notes.js?v=20261202_1"></script>
+    <script src="/commands/trash_history.js?v=20261202_1"></script>
+    <script src="/commands/restore.js?v=20261202_1"></script>
+    <script src="/commands/note_history.js?v=20261202_1"></script>
+    <script src="/commands/go_to.js?v=20261202_1"></script>
+    <script src="/commands/building.js?v=20261202_1"></script>
+    <script src="/commands/task.js?v=20261202_1"></script>
+    <script src="/commands/theme.js?v=20261202_1"></script>
+    <script src="/commands/fs.js?v=20261202_1"></script>
+    <script src="/commands/support.js?v=20261202_1"></script>
+    <script src="/commands/aliases.js?v=20261202_1"></script>
+    <script src="/commands/houses.js?v=20261202_1"></script>
+    <script src="/commands/cancel.js?v=20261202_1"></script>
+    <script>if (window.CustomAliasesSync) window.CustomAliasesSync.applyStoredAliases();</script>
+    
+    <!-- 5. Справка и диспетчер должны подключаться ПОСЛЕ всех команд -->
+    <script src="/commands/help.js?v=20261202_1"></script>
+    <script src="/commands.js?v=20261202_1"></script>
+</head>
+<body>
+    <div class="terminal-container">
+        <div id="terminal-profile-bar">
+            <span id="global-auth-profile" class="auth-profile-badge is-guest" data-global-auth-profile>🔴 Не авторизован</span>
+        </div>
+        <div id="terminal">
+            <div id="terminal-output" class="terminal-output"></div>
+        </div>
+
+        <div id="quick-bar" class="quick-bar">
+            <button type="button" class="quick-chip chip-login" onclick="executeCommand('Continue')">▶️ Continue</button>
+            <button type="button" class="quick-chip chip-login" onclick="executeCommand('commands list')">📚 commands list</button>
+            <button type="button" class="quick-chip chip-login" onclick="executeCommand('support')">🆘 support</button>
+            <button type="button" class="quick-chip chip-login" onclick="reloadTerminalPage()">🔄 reload</button>
+            <a href="/missions.html" class="quick-chip chip-login" onclick="return handleQuickNav(event, 'go to missions')" onauxclick="handleQuickNavAux(event, 'go to missions')">📋 Поручения</a>
+            <a href="/dashboard.html" class="quick-chip chip-login" onclick="return handleQuickNav(event, 'go to dashboard')" onauxclick="handleQuickNavAux(event, 'go to dashboard')">🎛️ Dashboard</a>
+            <button type="button" class="quick-chip chip-login" onclick="executeCommand('download project')">💾 скачать код</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('ls')">📁 файлы</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('fs export')">📦 zip</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('toggle theme')">🎨 toggle theme</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('history')">📜 history</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('show notes')">📝 notes</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('whoami')">👤 whoami</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('show date')">📅 date</button>
+            <a href="/house/index.html" class="quick-chip" onclick="return handleQuickNav(event, 'go to home 1')" onauxclick="handleQuickNavAux(event, 'go to home 1')">🏠 home 1</a>
+            <a href="/house2/index.html" class="quick-chip" onclick="return handleQuickNav(event, 'go to home 2')" onauxclick="handleQuickNavAux(event, 'go to home 2')">🏡 home 2</a>
+            <a href="/house3/index.html" class="quick-chip" onclick="return handleQuickNav(event, 'go to home 3')" onauxclick="handleQuickNavAux(event, 'go to home 3')">🏘️ home 3</a>
+            <button type="button" id="terminal-bg-chip" class="quick-chip chip-login" onclick="triggerTerminalBackgroundPrompt()">⚡ Фон</button>
+            <button type="button" class="quick-chip chip-login" onclick="executeCommand('login')">🔑 login</button>
+            <button type="button" class="quick-chip chip-login" onclick="executeCommand('switch account')">🔄 switch account</button>
+            <button type="button" class="quick-chip" onclick="executeCommand('logout')">🚪 logout</button>
+        </div>
+
+        <div id="terminal-bg-prompt" style="display: none; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px 12px; margin: 0 8px 6px 8px; border-radius: 10px; background: rgba(14, 165, 233, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); font-size: 12px;">
+            <span>⚡ <strong>Разрешить фоновый режим</strong> — чтобы таймеры Дашборда и синхронизация с БД работали вовремя даже при свёрнутом приложении.</span>
+            <span style="display: inline-flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="quick-chip chip-login" onclick="grantTerminalBackgroundMode()">✅ Разрешить</button>
+                <button type="button" id="terminal-install-pwa-btn" class="quick-chip chip-login" style="display: none;" onclick="installTerminalPwa()">📲 Установить PWA</button>
+                <button type="button" class="quick-chip" onclick="dismissTerminalBackgroundMode()">Позже</button>
+            </span>
+        </div>
+
+        <form id="command-form" class="input-line" onsubmit="handleFormSubmit(event)">
+            <div id="prompt" class="prompt"></div>
+            <div id="active-cmd-bar" class="active-cmd-bar" style="display: none;">
+                <div id="active-cmd-chips" class="active-cmd-chips"></div>
+                <button type="button" id="active-cmd-confirm" class="active-cmd-confirm" onclick="handleFormSubmit(event)" title="Подтвердить и выполнить">✅</button>
+            </div>
+            <div class="input-row">
+                <textarea rows="1" id="command-input" autofocus autocomplete="off" autocapitalize="sentences" placeholder="Команда (commands list, support, go to missions, home 1, home 2, home 3, history, write note)..."></textarea>
+                <button type="button" id="send-btn" onclick="handleFormSubmit(event)">➔</button>
+            </div>
+        </form>
+    </div>
+
+<script>
+    let currentTerminalUser = null;
+
+    function notifyAdminAboutSupportReports(reports) {
+        if (!reports || reports.length === 0) return;
+        reports.forEach(r => {
+            const preview = String(r.message || '').replace(/[\r\n]+/g, ' ').slice(0, 80);
+            printOutput(
+                `🔔 Новое обращение в поддержку [#${r.inner_id || '?'}] от ${r.user_email || 'unknown'}: "${preview}"\n👉 Введите 'reports' или 'show issues' для просмотра и ответа на email.`,
+                'output-info',
+                false
+            );
+        });
+    }
+
+    async function checkAdminSupportAlerts(user) {
+        if (!user || !window.SupportReportsSync) return;
+        if (typeof window.isAdminUser === 'function' && !window.isAdminUser(user)) return;
+        try {
+            await window.SupportReportsSync.checkAndNotifyAdmin(user, (unseen) => {
+                notifyAdminAboutSupportReports(unseen);
+            });
+            window.SupportReportsSync.subscribeRealtimeAdminNotifications(user, (newRep) => {
+                notifyAdminAboutSupportReports([newRep]);
+            });
+        } catch (e) {}
+    }
+
+    let lastPageHintPrintedPath = null;
+    async function showLastPageContinueHint() {
+        if (!window.LastPageSync || typeof window.LastPageSync.getBestLastPage !== 'function') return;
+        try {
+            const best = await window.LastPageSync.getBestLastPage();
+            if (best && best.path && best.path !== lastPageHintPrintedPath) {
+                lastPageHintPrintedPath = best.path;
+                printOutput(
+                    `▶️ Вы остановились на странице: ${best.title || best.path} (${best.path}) — введите \`Continue\` или нажмите ▶️ Continue.`,
+                    'output-info',
+                    false
+                );
+            }
+        } catch (e) {}
+    }
+
+    const printedDailyBoostKeys = new Set();
+    window.addEventListener('dailyAcceleratorsGranted', (event) => {
+        const d = event && event.detail;
+        if (!d || !Array.isArray(d.granted) || d.granted.length === 0) return;
+        const freshSlots = d.granted.filter(g => {
+            const key = `${d.uid || 'guest'}:${d.dateKey}:${g.slotKey}`;
+            if (printedDailyBoostKeys.has(key)) return false;
+            printedDailyBoostKeys.add(key);
+            return true;
+        });
+        if (freshSlots.length === 0) return;
+        const added = freshSlots.reduce((s, g) => s + (Number(g.amount) || 0), 0);
+        const word = added === 1 ? 'ускоритель' : (added >= 2 && added <= 4 ? 'ускорителя' : 'ускорителей');
+        const timesStr = freshSlots.map(g => g.label).join(' и ');
+        printOutput(
+            `💊 Ежедневное начисление (${timesStr}): +${added} ${word} на склад «Ускорители» (всего: ${d.totalAccelerators} шт.).`,
+            'output-success',
+            true
+        );
+    });
+
+    async function initTerminal() {
+        const prompt = document.getElementById('prompt');
+        
+        printOutput('Инициализация облачного терминала...', 'output-info');
+
+        try {
+            currentTerminalUser = await fetchCurrentUser();
+            if (typeof window.applyHouseNavVisibility === 'function') {
+                window.applyHouseNavVisibility(currentTerminalUser);
+            }
+
+            if (currentTerminalUser && !currentTerminalUser.isGuest) {
+                restoreConsoleHistory();
+                prompt.textContent = `${currentTerminalUser.email}:`;
+                if (window.supabaseClient && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                    updateLoginTimestamp(currentTerminalUser.id).catch(() => {});
+                    if (typeof window.flushAllOfflineConsoleQueues === 'function') {
+                        window.flushAllOfflineConsoleQueues().then(() => {
+                            if (window.CustomAliasesSync) window.CustomAliasesSync.syncAndApply(currentTerminalUser).catch(() => {});
+                            if (window.TaskCooldowns) window.TaskCooldowns.syncFromSupabase(currentTerminalUser.id).catch(() => {});
+                            if (window.DailyAcceleratorsSync) window.DailyAcceleratorsSync.checkAndGrant({ user: currentTerminalUser }).catch(() => {});
+                            showLastPageContinueHint().catch(() => {});
+                            return checkAdminSupportAlerts(currentTerminalUser);
+                        }).catch(() => {});
+                    } else {
+                        if (window.CustomAliasesSync) window.CustomAliasesSync.syncAndApply(currentTerminalUser).catch(() => {});
+                        if (window.TaskCooldowns) window.TaskCooldowns.syncFromSupabase(currentTerminalUser.id).catch(() => {});
+                        if (window.DailyAcceleratorsSync) window.DailyAcceleratorsSync.checkAndGrant({ user: currentTerminalUser }).catch(() => {});
+                        showLastPageContinueHint().catch(() => {});
+                        checkAdminSupportAlerts(currentTerminalUser);
+                    }
+                } else {
+                    printOutput('📡 Офлайн-режим: консоль работает локально. Изменения синхронизируются при подключении.', 'output-info', false);
+                    if (window.DailyAcceleratorsSync) window.DailyAcceleratorsSync.checkAndGrant({ user: currentTerminalUser }).catch(() => {});
+                    showLastPageContinueHint().catch(() => {});
+                }
+            } else {
+                prompt.textContent = `user@cloud:`;
+                printOutput('👋 Хмарний термінал готовий до роботи (Демо-режим). Всі команди активні!', 'output-info');
+                printOutput('💡 Введіть: commands list, support, notes, login (для доступу до Дому 1–3 потрібна авторизація)', 'output-success');
+                restoreConsoleHistory();
+                if (window.DailyAcceleratorsSync) window.DailyAcceleratorsSync.checkAndGrant({ user: currentTerminalUser }).catch(() => {});
+                showLastPageContinueHint().catch(() => {});
+            }
+
+            if (window.supabaseClient && window.supabaseClient.auth) {
+                window.supabaseClient.auth.onAuthStateChange(async (event, session) => {
+                    if (event === 'SIGNED_IN') {
+                        const freshUser = await fetchCurrentUser();
+                        if (typeof window.applyHouseNavVisibility === 'function') {
+                            window.applyHouseNavVisibility(freshUser);
+                        }
+                        if (freshUser) {
+                            currentTerminalUser = freshUser;
+                            restoreConsoleHistory();
+                            prompt.textContent = `${freshUser.email}:`;
+                            if (typeof window.flushAllOfflineConsoleQueues === 'function') {
+                                window.flushAllOfflineConsoleQueues().then(() => {
+                                    if (window.CustomAliasesSync) window.CustomAliasesSync.syncAndApply(freshUser).catch(() => {});
+                                    if (window.TaskCooldowns) window.TaskCooldowns.syncFromSupabase(freshUser.id).catch(() => {});
+                                    if (window.DailyAcceleratorsSync) window.DailyAcceleratorsSync.checkAndGrant({ user: freshUser }).catch(() => {});
+                                    showLastPageContinueHint().catch(() => {});
+                                    return checkAdminSupportAlerts(freshUser);
+                                }).catch(() => {});
+                            } else {
+                                if (window.CustomAliasesSync) window.CustomAliasesSync.syncAndApply(freshUser).catch(() => {});
+                                if (window.TaskCooldowns) window.TaskCooldowns.syncFromSupabase(freshUser.id).catch(() => {});
+                                if (window.DailyAcceleratorsSync) window.DailyAcceleratorsSync.checkAndGrant({ user: freshUser }).catch(() => {});
+                                showLastPageContinueHint().catch(() => {});
+                                checkAdminSupportAlerts(freshUser);
+                            }
+                        }
+                    } else if (event === 'SIGNED_OUT') {
+                        currentTerminalUser = null;
+                        if (typeof currentUserCache !== 'undefined') currentUserCache = null;
+                        if (typeof clearCachedAuthUser === 'function') clearCachedAuthUser();
+                        if (typeof window.applyHouseNavVisibility === 'function') {
+                            window.applyHouseNavVisibility(null);
+                        }
+                        if (terminalOutput) terminalOutput.innerHTML = '';
+                        localStorage.removeItem(STORAGE_HISTORY_KEY);
+                        prompt.textContent = `user@cloud:`;
+                        printOutput('👋 Вы вышли из аккаунта. Введите "login" или "switch account" для входа.', 'output-info', true);
+                    }
+                });
+            }
+        } catch (err) {
+            prompt.textContent = currentTerminalUser && !currentTerminalUser.isGuest ? `${currentTerminalUser.email}:` : `user@cloud:`;
+            restoreConsoleHistory();
+            printOutput('📡 Локальный режим активен (' + err.message + ')', 'output-info', false);
+        }
+    }
+    
+// Движок тиканья таймеров с поддержкой ends_at (не сбивается при закрытии вкладки)
+function initTimerEngine() {
+    let lastSecond = -1;
+
+    setInterval(async () => {
+        const now = new Date();
+        const currentSecond = now.getSeconds();
+
+        if (currentSecond !== lastSecond) {
+            lastSecond = currentSecond;
+            await tickTimers();
+        }
+    }, 200);
+}
+
+async function tickTimers() {
+    if (!window.supabaseClient || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    try {
+        const { data: { session } } = await window.supabaseClient.auth.getSession();
+        if (!session) return;
+        const userId = session.user.id;
+
+        const { data: runningTimers, error } = await window.supabaseClient
+            .from('active_timers')
+            .select('*')
+            .eq('created_by', userId)
+            .eq('status', 'running');
+
+        if (error || !runningTimers || runningTimers.length === 0) return;
+
+        const now = Date.now();
+
+        for (const timer of runningTimers) {
+            const span = document.getElementById(`timer-val-${timer.id}`);
+            
+            // Вычисляем оставшееся время по ends_at
+            let remaining = timer.remaining_seconds;
+            if (timer.ends_at) {
+                const diffMs = new Date(timer.ends_at).getTime() - now;
+                remaining = Math.max(0, Math.floor(diffMs / 1000));
+            }
+
+            if (remaining > 0) {
+                // Обновляем отображение в DOM, если элемент виден на экране
+                if (span) {
+                    const mins = Math.floor(remaining / 60);
+                    const secs = remaining % 60;
+                    span.textContent = `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+                }
+            } else {
+                // Время вышло! Удаляем активный таймер
+                await window.supabaseClient.from('active_timers').delete().eq('id', timer.id);
+
+                if (window.TaskCooldowns && typeof window.TaskCooldowns.recordCompletion === 'function') {
+                    window.TaskCooldowns.recordCompletion(timer.name, timer.ends_at || now, userId);
+                }
+
+                // Записываем на склад completed_items
+                const { data: existingItem } = await window.supabaseClient
+                    .from('completed_items').select('*').eq('created_by', userId).eq('name', timer.name).single();
+
+                if (existingItem) {
+                    await window.supabaseClient.from('completed_items')
+                        .update({ count: existingItem.count + 1, updated_at: new Date().toISOString() }).eq('id', existingItem.id);
+                } else {
+                    await window.supabaseClient.from('completed_items')
+                        .insert([{ name: timer.name, count: 1, created_by: userId }]);
+                }
+
+                // Автоматически запускаем следующий из очереди в этой же группе (queue_group_id)
+                const { data: queuedItems } = await window.supabaseClient
+                    .from('active_timers').select('*').eq('created_by', userId).eq('queue_group_id', timer.queue_group_id)
+                    .eq('status', 'queued').order('id', { ascending: true }).limit(1);
+
+                if (queuedItems && queuedItems.length > 0) {
+                    const nextTimer = queuedItems[0];
+                    const newEndsAt = new Date(Date.now() + nextTimer.total_seconds * 1000).toISOString();
+                    
+                    await window.supabaseClient.from('active_timers')
+                        .update({ 
+                            status: 'running',
+                            ends_at: newEndsAt 
+                        }).eq('id', nextTimer.id);
+                }
+
+                if (span) span.textContent = "0:00 (Готово!)";
+            }
+        }
+    } catch (err) {
+        console.error('Ошибка движка таймеров:', err);
+    }
+}
+</script>
+<script>
+    const terminal = document.getElementById('terminal');
+    const terminalOutput = document.getElementById('terminal-output');
+    const input = document.getElementById('command-input');
+
+    const STORAGE_HISTORY_KEY = 'terminal_console_history';
+    const STORAGE_DRAFT_KEY = 'terminal_input_draft';
+    const STORAGE_ACTIVE_CMD_KEY = 'terminal_active_cmd_prefix';
+    const STORAGE_ACTIVE_STEP_LABEL_KEY = 'terminal_active_step_label';
+    const DEFAULT_INPUT_PLACEHOLDER = 'Команда (commands list, support, go to missions, home 1, home 2, home 3, history, write note)...';
+
+    let pendingSteps = [];
+    let pendingStepLabel = '';
+
+    const PARSER_KEYWORD_CHIPS = new Set([
+        'to room', 'in room', 'in the room',
+        'to house', 'of house', 'in house',
+        'with queue id', 'with queue', 'to thing',
+        'with size', 'with name', 'in building', 'time',
+        'equal', 'at', 'to', 'thing'
+    ]);
+
+    function renderActiveCmdChips() {
+        const bar = document.getElementById('active-cmd-bar');
+        const chipsContainer = document.getElementById('active-cmd-chips');
+        if (!bar || !chipsContainer) return;
+
+        if (!pendingSteps || pendingSteps.length === 0) {
+            chipsContainer.innerHTML = '';
+            bar.style.display = 'none';
+            return;
+        }
+
+        chipsContainer.innerHTML = '';
+        pendingSteps.forEach((step, idx) => {
+            const chip = document.createElement('span');
+            const isKeyword = idx > 0 && PARSER_KEYWORD_CHIPS.has(String(step).trim().toLowerCase());
+            chip.className = isKeyword ? 'active-cmd-chip is-keyword' : 'active-cmd-chip';
+
+            const label = document.createElement('span');
+            label.className = 'active-cmd-chip-text';
+            label.textContent = step;
+
+            const removeBtn = document.createElement('button');
+            removeBtn.type = 'button';
+            removeBtn.className = 'active-cmd-chip-remove';
+            removeBtn.textContent = '✕';
+            removeBtn.title = idx === 0 ? 'Сбросить команду' : `Убрать шаг "${step}"`;
+            removeBtn.addEventListener('click', () => removePendingStep(idx));
+
+            chip.appendChild(label);
+            chip.appendChild(removeBtn);
+            chipsContainer.appendChild(chip);
+        });
+
+        bar.style.display = 'flex';
+    }
+
+    function setPendingSteps(steps, textValue = null, customPlaceholder = null, nextStepLabel = '') {
+        pendingSteps = Array.isArray(steps)
+            ? steps.map(s => String(s || '').trim()).filter(Boolean)
+            : (steps ? [String(steps).trim()].filter(Boolean) : []);
+
+        pendingStepLabel = (pendingSteps.length > 0 && nextStepLabel) ? String(nextStepLabel).trim() : '';
+
+        if (pendingSteps.length > 0) {
+            localStorage.setItem(STORAGE_ACTIVE_CMD_KEY, JSON.stringify(pendingSteps));
+            if (pendingStepLabel) {
+                localStorage.setItem(STORAGE_ACTIVE_STEP_LABEL_KEY, pendingStepLabel);
+            } else {
+                localStorage.removeItem(STORAGE_ACTIVE_STEP_LABEL_KEY);
+            }
+            renderActiveCmdChips();
+            input.placeholder = customPlaceholder
+                || (pendingStepLabel ? `${pendingStepLabel}: введите значение...` : `Введите текст для "${pendingSteps[pendingSteps.length - 1]}"...`);
+        } else {
+            localStorage.removeItem(STORAGE_ACTIVE_CMD_KEY);
+            localStorage.removeItem(STORAGE_ACTIVE_STEP_LABEL_KEY);
+            renderActiveCmdChips();
+            input.placeholder = DEFAULT_INPUT_PLACEHOLDER;
+        }
+
+        if (textValue !== null && textValue !== undefined) {
+            input.value = String(textValue);
+            localStorage.setItem(STORAGE_DRAFT_KEY, input.value);
+        }
+        if (typeof autoResizeTextarea === 'function') autoResizeTextarea();
+        if (typeof syncViewportHeight === 'function') syncViewportHeight();
+    }
+
+    function setPendingCommand(prefix, textValue = null, customPlaceholder = null, nextStepLabel = '') {
+        const clean = String(prefix || '').trim();
+        setPendingSteps(clean ? [clean] : [], textValue, customPlaceholder, nextStepLabel);
+    }
+
+    function removePendingStep(index) {
+        if (index <= 0 || pendingSteps.length <= 1) {
+            clearPendingCommand(true);
+            return;
+        }
+        const clickedLower = String(pendingSteps[index] || '').trim().toLowerCase();
+        const cutIndex = PARSER_KEYWORD_CHIPS.has(clickedLower) ? Math.max(1, index - 1) : index;
+        if (cutIndex <= 0) {
+            clearPendingCommand(true);
+            return;
+        }
+        const remaining = pendingSteps.slice(0, cutIndex);
+        const firstLower = String(remaining[0] || '').toLowerCase();
+        const lastRemLower = String(remaining[remaining.length - 1] || '').trim().toLowerCase();
+        const isAliasFlow = firstLower.includes('alias') || firstLower.includes('алиас') || firstLower.includes('псевдоним');
+        const isAddTaskFlow = ['add task', 'create task', 'task add', 'tasks add', 'добавить задачу', 'создать задачу', 'додати завдання', 'створити завдання'].includes(firstLower);
+        const isDelTaskFlow = ['del task', 'delete task', 'remove task', 'rm task', 'удалить задачу', 'видалити завдання'].includes(firstLower);
+        const isAddThingFlow = /^(?:add|create)\s+(?:(?:a|an|the)\s+)?thing$/.test(firstLower);
+        const isAddLinkFlow = /^add\s+link$/.test(firstLower);
+        const isAddRoomFlow = /^(?:add|create)\s+(?:(?:a|an|the)\s+)?room$/.test(firstLower);
+        const isMoveRoomFlow = /^move\s+(?:(?:the|a)\s+)?room$/.test(firstLower);
+        const isMakeSizeRoomFlow = /^make\s+(?:(?:the|a)\s+)?size\s+of\s+room/.test(firstLower);
+        const isMakeSizeFlow = /^make\s+(?:(?:the|a)\s+)?size/.test(firstLower) && !isMakeSizeRoomFlow;
+        const isRenameHouseFlow = /^(?:rename|edit)\s+(?:(?:the|a)\s+)?(?:house|home)$/.test(firstLower);
+        const isRenameDirFlow = /^(?:rename|edit)\s+(?:(?:the|a)\s+)?(?:directory|folder)$/.test(firstLower);
+
+        let nextLabel = '';
+        let nextPlaceholder = `Введите значение для "${remaining[remaining.length - 1]}"...`;
+        if (isAliasFlow) {
+            nextPlaceholder = 'Шаг 2/3: введите существующую команду...';
+        } else if (isAddTaskFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'with name';
+                nextPlaceholder = 'with name: название задачи (напр: Отнести на кухню)...';
+            } else if (remaining.length <= 3) {
+                nextLabel = 'in building';
+                nextPlaceholder = 'in building: название постройки (напр: Таблетки или Печь)...';
+            } else {
+                nextLabel = 'time';
+                nextPlaceholder = 'time: длительность (напр: 45м, 10m, 1ч, 30с)...';
+            }
+        } else if (isDelTaskFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'with name';
+                nextPlaceholder = 'with name: название задачи (напр: Отнести на кухню)...';
+            } else {
+                nextLabel = 'in building';
+                nextPlaceholder = 'in building: название постройки (напр: Таблетки)...';
+            }
+        } else if (isAddThingFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'thing';
+                nextPlaceholder = 'thing: название предмета (напр: Столик 2 или Холодильник)...';
+            } else if (lastRemLower === 'with size') {
+                nextLabel = 'size';
+                nextPlaceholder = 'size: размер ШxВ (напр: 2x2)...';
+            } else if (lastRemLower === 'to room') {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: комната (Кухня, Зал, Спальня, Коридор)...';
+            } else if (lastRemLower === 'of house' || lastRemLower === 'to house') {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: дом (Дом 1, Дом 2, Дом 3 или имя дома)...';
+            } else {
+                nextLabel = 'queue id';
+                nextPlaceholder = 'queue id: ID очереди постройки (напр: 17) или "-"...';
+            }
+        } else if (isAddLinkFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'with queue';
+                nextPlaceholder = 'with queue: ID очереди (напр: 10)...';
+            } else if (lastRemLower === 'to thing') {
+                nextLabel = 'thing';
+                nextPlaceholder = 'thing: название предмета (напр: Диван)...';
+            } else if (lastRemLower === 'in room') {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: название комнаты (напр: Зал)...';
+            } else {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: название дома (напр: Чапаева)...';
+            }
+        } else if (isAddRoomFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: название комнаты (напр: Балкон)...';
+            } else {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: дом (Дом 1, Дом 2, Дом 3 или имя дома)...';
+            }
+        } else if (isMoveRoomFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: название комнаты...';
+            } else if (lastRemLower === 'of house') {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: название дома...';
+            } else {
+                nextLabel = 'to';
+                nextPlaceholder = 'to: координаты col,row (напр: 7,7)...';
+            }
+        } else if (isMakeSizeRoomFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: название комнаты...';
+            } else if (lastRemLower === 'of house') {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: название дома...';
+            } else {
+                nextLabel = 'equal';
+                nextPlaceholder = 'equal: размер WxH (напр: 8x6)...';
+            }
+        } else if (isMakeSizeFlow) {
+            if (remaining.length === 1 || lastRemLower === 'thing') {
+                nextLabel = 'thing';
+                nextPlaceholder = 'thing: название предмета (напр: Шкаф или Кровать 2)...';
+            } else if (lastRemLower === 'in room') {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: комната (напр: Спальня)...';
+            } else if (lastRemLower === 'of house') {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: дом (напр: Дом 2)...';
+            } else {
+                nextLabel = 'size';
+                nextPlaceholder = 'size: размер ШxВ (напр: 1x2 или 2x2)...';
+            }
+        } else if (isRenameHouseFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'house';
+                nextPlaceholder = 'house: текущий дом (напр: Дом 1)...';
+            } else {
+                nextLabel = 'new name';
+                nextPlaceholder = 'new name: новое имя (напр: Чапаева)...';
+            }
+        } else if (isRenameDirFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'directory';
+                nextPlaceholder = 'directory: старое имя папки (напр: Папка 1)...';
+            } else {
+                nextLabel = 'new name';
+                nextPlaceholder = 'new name: новое имя папки (напр: Папка 2)...';
+            }
+        }
+        setPendingSteps(remaining, '', nextPlaceholder, nextLabel);
+        input.focus();
+    }
+
+    function clearPendingCommand(clearText = true) {
+        pendingSteps = [];
+        pendingStepLabel = '';
+        localStorage.removeItem(STORAGE_ACTIVE_CMD_KEY);
+        localStorage.removeItem(STORAGE_ACTIVE_STEP_LABEL_KEY);
+        renderActiveCmdChips();
+        input.placeholder = DEFAULT_INPUT_PLACEHOLDER;
+        if (clearText) {
+            input.value = '';
+            localStorage.removeItem(STORAGE_DRAFT_KEY);
+        }
+        if (typeof autoResizeTextarea === 'function') autoResizeTextarea();
+        input.focus();
+        if (typeof syncViewportHeight === 'function') syncViewportHeight();
+    }
+
+    const savedDraft = localStorage.getItem(STORAGE_DRAFT_KEY);
+    if (savedDraft) {
+        input.value = savedDraft;
+    }
+    const savedActiveCmd = localStorage.getItem(STORAGE_ACTIVE_CMD_KEY);
+    const savedActiveStepLabel = localStorage.getItem(STORAGE_ACTIVE_STEP_LABEL_KEY) || '';
+    if (savedActiveCmd) {
+        try {
+            const parsedSteps = JSON.parse(savedActiveCmd);
+            if (Array.isArray(parsedSteps) && parsedSteps.length > 0) {
+                setPendingSteps(parsedSteps, null, null, savedActiveStepLabel);
+            } else if (typeof savedActiveCmd === 'string') {
+                setPendingCommand(savedActiveCmd, null, null, savedActiveStepLabel);
+            }
+        } catch (e) {
+            setPendingCommand(savedActiveCmd, null, null, savedActiveStepLabel);
+        }
+    }
+
+    function saveLineToConsoleHistory(text, className = '', isHtml = false) {
+        if (!text) return;
+        try {
+            let history = JSON.parse(localStorage.getItem(STORAGE_HISTORY_KEY) || '[]');
+            history.push({ text, className, isHtml });
+            if (history.length > 100) history.shift();
+            localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(history));
+        } catch (e) {
+            console.error('Ошибка сохранения истории в localStorage', e);
+        }
+    }
+
+    // Универсальная функция вывода с поддержкой HTML (isHtml) для таймеров
+    function printOutput(inputData, customClassName = '', save = true) {
+        if (!inputData) return null;
+
+        let text = '';
+        let className = customClassName;
+        let isHtml = false;
+
+        if (typeof inputData === 'object' && inputData !== null) {
+            text = inputData.response || '';
+            className = `terminal-line ${inputData.style || ''}`;
+            isHtml = !!inputData.isHtml;
+        } else {
+            text = String(inputData);
+            className = customClassName;
+        }
+
+        if (!text) return null;
+
+        const div = document.createElement('div');
+        div.className = className;
+
+        if (isHtml) {
+            let formattedText = text
+                .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+                .replace(/\n/g, '<br>');
+            div.innerHTML = formattedText;
+        } else {
+            div.textContent = text;
+        }
+
+        if (terminalOutput) {
+            terminalOutput.appendChild(div);
+            
+            // Двойной requestAnimationFrame гарантирует выполнение ровно в момент окончания отрисовки
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    terminalOutput.scrollTop = terminalOutput.scrollHeight;
+                });
+            });
+        }
+
+        if (save) {
+            saveLineToConsoleHistory(text, className, isHtml);
+        }
+        return div;
+    }
+
+function restoreConsoleHistory() {
+    try {
+        const savedHistory = localStorage.getItem(STORAGE_HISTORY_KEY);
+        if (savedHistory) {
+            const history = JSON.parse(savedHistory);
+            
+            // Восстанавливаем всю историю
+            history.forEach(item => {
+                printOutput(item.text, item.className, false);
+            });
+            
+            // Двойная страховка: ждем окончания верстки браузером
+            setTimeout(() => {
+                requestAnimationFrame(() => {
+                    const terminalOutput = document.getElementById('terminal-output');
+                    const terminal = document.getElementById('terminal');
+                    
+                    // Прокручиваем внутренний блок вывода
+                    if (terminalOutput) {
+                        terminalOutput.scrollTop = terminalOutput.scrollHeight;
+                    }
+                    // На случай, если скролл висит на самом терминале
+                    if (terminal) {
+                        terminal.scrollTop = terminal.scrollHeight;
+                    }
+                    // На случай, если прокручивается вся страница целиком
+                    window.scrollTo(0, document.body.scrollHeight);
+                });
+            }, 50); // задержка в 50мс гарантирует, что DOM успел перестроиться
+        }
+    } catch (e) {
+        console.error('Ошибка восстановления истории', e);
+    }
+}
+
+    function handleQuickNav(e, cmd) {
+        if (e && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+            executeCommand(cmd, { skipRedirect: true });
+            return true;
+        }
+        if (e && e.preventDefault) e.preventDefault();
+        executeCommand(cmd, { skipRedirect: false });
+        return false;
+    }
+
+    function handleQuickNavAux(e, cmd) {
+        if (e && e.button === 1) {
+            executeCommand(cmd, { skipRedirect: true });
+        }
+    }
+
+    async function executeCommand(rawText, options = {}) {
+        const prompt = document.getElementById('prompt');
+        
+        let userProfileData = currentTerminalUser;
+        if (!userProfileData && typeof fetchCurrentUser === 'function') {
+            userProfileData = await fetchCurrentUser();
+        }
+        const UserIsAuthed = !!(userProfileData && !userProfileData.isGuest && userProfileData.email && userProfileData.id !== 'guest');
+
+        if (UserIsAuthed) {
+            prompt.textContent = `${userProfileData.email}:`;
+        } else {
+            prompt.textContent = `user@cloud:`;
+        }
+        if (typeof window.updateGlobalAuthBadge === 'function') {
+            window.updateGlobalAuthBadge(userProfileData);
+        }
+
+        let echoLine = UserIsAuthed
+            ? `${userProfileData.email}: ${rawText}`
+            : `user@cloud: ${rawText}`;
+        if (options && options.fromTwoStepBar) {
+            const payloadText = String(options.stepPayload !== undefined ? options.stepPayload : rawText).trim();
+            const activeBaseCmd = (Array.isArray(options.pendingSteps) && options.pendingSteps[0])
+                ? String(options.pendingSteps[0]).trim()
+                : 'cmd';
+            echoLine = options.stepLabel
+                ? `[${activeBaseCmd}] ${options.stepLabel}: ${payloadText}`
+                : `[${activeBaseCmd}] ${payloadText}`;
+        }
+
+        const echoDiv = printOutput(echoLine, '', false);
+
+        if (/^((download|downoad)\s+(project|code)|export\s+project|fs\s+export|export\s+zip|скачать\s+(код|проект))/i.test(String(rawText || '').trim())) {
+            printOutput('⏳ Собираю ZIP-архив...', 'output-info', false);
+        }
+        
+        const result = await processCommand(rawText, options);
+
+        if (result.action === 'clear') {
+            terminalOutput.innerHTML = '';
+            localStorage.removeItem(STORAGE_HISTORY_KEY);
+            return result;
+        }
+
+        const finalEchoLine = (result && result.stepEchoText) ? result.stepEchoText : echoLine;
+        if (echoDiv && finalEchoLine !== echoLine) {
+            echoDiv.textContent = finalEchoLine;
+        }
+        saveLineToConsoleHistory(finalEchoLine, '', false);
+
+        printOutput(result);
+
+        if (result.commandSteps && result.commandSteps.length > 0) {
+            setPendingSteps(result.commandSteps, result.inputValue ?? '', result.inputPlaceholder || null, result.nextStepLabel || '');
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+            return result;
+        }
+
+        if (result.commandPrefix) {
+            setPendingCommand(result.commandPrefix, result.inputValue ?? '', result.inputPlaceholder || null, result.nextStepLabel || '');
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+            return result;
+        }
+
+        if (result.inputValue !== null && result.inputValue !== undefined) {
+            input.value = result.inputValue;
+            localStorage.setItem(STORAGE_DRAFT_KEY, input.value);
+            input.style.height = 'auto';
+            input.style.height = input.scrollHeight + 'px';
+            input.dispatchEvent(new Event('input'));
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+            return result;
+        }
+
+        // Автоскролл до низу
+        requestAnimationFrame(() => {
+            if (terminalOutput) terminalOutput.scrollTop = terminalOutput.scrollHeight;
+            if (terminal) terminal.scrollTop = terminal.scrollHeight;
+        });
+
+        const parts = rawText.trim().split(/\s+/);
+        const baseCmd = parts[0] ? parts[0].toLowerCase() : '';
+        const fullCmdLower = rawText.trim().toLowerCase().replace(/\s+/g, ' ');
+
+        const isEditCommand = ['edit', 'ред', 'редактировать', 'ред.', 'редагувати', 'змінити'].includes(baseCmd) && result.style === 'output-success';
+        const isDeleteCommand = ['del', 'delete', 'удалить', 'видалити', 'rm'].includes(baseCmd) && result.style === 'output-success';
+        const isPinCommand = (
+            ['pin', 'unpin', 'fix', 'unfix', 'unfasten', 'detach', 'loosen', 'закріпити', 'закрепить', 'открепить', 'відкріпити', 'приколоть', 'приколоти'].includes(baseCmd) ||
+            /^make\s+(?:(?:a|the)\s+)?(?:last\s+)?(?:note\s+)?(?:fixed|unfixed)\b/.test(fullCmdLower)
+        ) && result.style === 'output-success';
+        const isAddCommand = ['add', 'добавить', 'додати', 'write'].includes(baseCmd) && result.style === 'output-success';
+        const isEntityMutation = result.style === 'output-success' && (result.editedEntity === 'note' || result.editedEntity === 'history');
+
+        if (isEditCommand || isDeleteCommand || isPinCommand || isAddCommand || isEntityMutation) {
+            if (result.editedEntity === 'history') {
+                await executeCommand('Show history');
+            } else if (result.editedEntity === 'note') {
+                await executeCommand('Show notes');
+            }
+        }
+        return result;
+    }
+
+    async function runPendingStage(payloadText) {
+        const stepsSnapshot = [...pendingSteps];
+        const stepLabelSnapshot = pendingStepLabel;
+        const baseCommand = stepsSnapshot[0];
+        const combinedCommand = stepsSnapshot.length === 1
+            ? `${baseCommand} ${payloadText}`
+            : `${baseCommand}: ${stepsSnapshot.slice(1).join(' ➔ ')} ➔ ${payloadText}`;
+
+        clearPendingCommand(true);
+        return await executeCommand(combinedCommand, {
+            fromTwoStepBar: true,
+            pendingSteps: stepsSnapshot,
+            stepPayload: payloadText,
+            stepLabel: stepLabelSnapshot
+        });
+    }
+
+    async function handleFormSubmit(e) {
+        if (e && e.preventDefault) e.preventDefault();
+        const rawText = input.value;
+
+        if (pendingSteps && pendingSteps.length > 0) {
+            const payloadText = String(rawText || '').trim();
+            if (!payloadText) {
+                const activeLabel = pendingSteps[pendingSteps.length - 1];
+                printOutput(`⚠️ Введите значение для "${activeLabel}" или нажмите ✕ для отмены.`, 'output-error', false);
+                return;
+            }
+            await runPendingStage(payloadText);
+            return;
+        }
+
+        if (!rawText.trim()) return;
+
+        input.value = '';
+        localStorage.removeItem(STORAGE_DRAFT_KEY);
+        input.style.height = 'auto';
+
+        await executeCommand(rawText, { fromTwoStepBar: false });
+    }
+</script>
+<script>
+function autoResizeTextarea() {
+    input.style.height = 'auto';
+    input.style.height = input.scrollHeight + 'px';
+    const maxHeight = parseFloat(window.getComputedStyle(input).maxHeight);
+    if (input.scrollHeight > maxHeight) {
+        input.style.overflowY = 'auto';
+    } else {
+        input.style.overflowY = 'hidden';
+    }
+}
+
+input.addEventListener('input', () => {
+    autoResizeTextarea();
+    if (typeof STORAGE_DRAFT_KEY !== 'undefined') {
+        localStorage.setItem(STORAGE_DRAFT_KEY, input.value);
+    }
+});
+
+async function reloadTerminalPage() {
+    try {
+        if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((r) => r.update().catch(() => {})));
+        }
+    } catch (e) {}
+    const sep = window.location.pathname || '/index.html';
+    window.location.replace(`${sep}?_fresh=${Date.now()}`);
+}
+
+function syncViewportHeight() {
+    const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
+        document.documentElement.style.setProperty('--app-height', `${vh}px`);
+    }
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+    }
+    const terminalEl = document.getElementById('terminal');
+    if (terminalEl) {
+        requestAnimationFrame(() => {
+            terminalEl.scrollTop = terminalEl.scrollHeight;
+        });
+    }
+}
+
+if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncViewportHeight);
+    window.visualViewport.addEventListener('scroll', syncViewportHeight);
+}
+window.addEventListener('resize', syncViewportHeight);
+window.addEventListener('pageshow', (e) => {
+    syncViewportHeight();
+    setTimeout(syncViewportHeight, 100);
+    if (e.persisted) {
+        autoResizeTextarea();
+    }
+});
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+        syncViewportHeight();
+        setTimeout(syncViewportHeight, 100);
+    }
+});
+
+function bootstrapTerminalPage() {
+    syncViewportHeight();
+    const commandInput = document.getElementById('command-input');
+    if (commandInput) {
+        // Відправка на Enter (без Shift)
+        commandInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleFormSubmit(e);
+            } else if (e.key === 'Escape' && pendingSteps && pendingSteps.length > 0) {
+                e.preventDefault();
+                clearPendingCommand(true);
+            }
+        });
+        commandInput.addEventListener('focus', () => {
+            setTimeout(syncViewportHeight, 150);
+        });
+    }
+    autoResizeTextarea();
+    if (window.BackgroundModeSync) {
+        updateTerminalBgPrompt();
+        window.BackgroundModeSync.subscribe(updateTerminalBgPrompt);
+    }
+    initTimerEngine();
+    initTerminal();
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrapTerminalPage);
+} else {
+    bootstrapTerminalPage();
+}
+
+let terminalBgForceOpen = false;
+async function updateTerminalBgPrompt() {
+    if (!window.BackgroundModeSync) return;
+    const status = await window.BackgroundModeSync.getStatus();
+    const chip = document.getElementById('terminal-bg-chip');
+    const bar = document.getElementById('terminal-bg-prompt');
+    const installBtn = document.getElementById('terminal-install-pwa-btn');
+    if (chip) {
+        chip.textContent = status.needsAttention ? '⚡ Разрешить фон' : '🔔 Фон: Вкл';
+    }
+    if (installBtn) {
+        installBtn.style.display = (!status.installed && (status.canInstall || status.isIOS)) ? 'inline-flex' : 'none';
+    }
+    if (bar) {
+        const show = terminalBgForceOpen || (status.needsAttention && !status.dismissed);
+        bar.style.display = show ? 'flex' : 'none';
+    }
+}
+
+function triggerTerminalBackgroundPrompt() {
+    terminalBgForceOpen = !terminalBgForceOpen;
+    if (terminalBgForceOpen && window.BackgroundModeSync) {
+        window.BackgroundModeSync.reopenPromptBanner();
+    }
+    updateTerminalBgPrompt();
+}
+
+async function grantTerminalBackgroundMode() {
+    if (!window.BackgroundModeSync) return;
+    const res = await window.BackgroundModeSync.requestPermissions({ requestWakeLock: true });
+    terminalBgForceOpen = false;
+    await updateTerminalBgPrompt();
+    if (res.notification === 'granted') {
+        printOutput('✅ Фоновый режим, уведомления и синхронизация для Дашборда включены!', 'output-success', false);
+    } else if (res.needsManualSettings) {
+        printOutput('⚠️ Уведомления запрещены в настройках браузера — разрешите их в меню настроек сайта, чтобы фоновые таймеры оповещали вовремя.', 'output-info', false);
+    } else {
+        printOutput('ℹ️ Фоновая синхронизация включена. Разрешите уведомления для звуковых/экранных сигналов таймеров.', 'output-info', false);
+    }
+}
+
+async function installTerminalPwa() {
+    if (!window.BackgroundModeSync) return;
+    const res = await window.BackgroundModeSync.triggerInstallApp();
+    if (res.installed) {
+        printOutput('✅ Приложение установлено как PWA! Фоновые таймеры и синхронизация работают надёжнее.', 'output-success', false);
+    } else if (res.iosGuide) {
+        printOutput('📲 iOS: нажмите «Поделиться» в Safari ➔ «На экран Домой» для работы в фоновом режиме PWA.', 'output-info', false);
+    } else if (res.manualHint) {
+        printOutput('📲 Откройте меню браузера (⋮) ➔ «Установить приложение» для стабильной фоновой работы.', 'output-info', false);
+    }
+    updateTerminalBgPrompt();
+}
+
+function dismissTerminalBackgroundMode() {
+    terminalBgForceOpen = false;
+    if (window.BackgroundModeSync) {
+        window.BackgroundModeSync.dismissPromptBanner();
+    }
+    updateTerminalBgPrompt();
+}
+</script>
+    
+<script>
+if ('serviceWorker' in navigator) {
+    let swRefreshing = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (swRefreshing) return;
+        swRefreshing = true;
+        window.location.reload();
+    });
+    window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/service-worker.js?v=20261202_1', { updateViaCache: 'none' })
+            .then((reg) => {
+                if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
+            })
+            .catch((err) => console.log('Ошибка SW:', err));
+    });
+}
+</script>
+    
+</body>
+</html>
