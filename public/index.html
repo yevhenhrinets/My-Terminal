@@ -19,27 +19,27 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     
-    <link rel="stylesheet" href="/style.css?v=20261202_1">
+    <link rel="stylesheet" href="/style.css?v=20261205_1">
 
     <!-- 1. Библиотеки Supabase и JSZip для локального хранилища и ZIP-экспорта -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
     <script src="/local-fs.js?v=20261202_1"></script>
     <!-- 2. Ключи -->
-    <script src="/api.js?v=20261202_1"></script>
+    <script src="/api.js?v=20261204_1"></script>
     <!-- 3. Ядро и утилиты -->
     <script src="/registry.js?v=20261202_1"></script>
-    <script src="/helpers.js?v=20261202_1"></script>
+    <script src="/helpers.js?v=20261207_1"></script>
     <script src="/localization.js?v=20261202_1"></script>
-    <script src="/missions-store.js?v=20261202_1"></script>
+    <script src="/missions-store.js?v=20261204_1"></script>
     
     <!-- 4. Плагины команд (добавлен суффикс версии для принудительного сброса кэша) -->
     <script src="/commands-actions.js?v=20261202_1"></script>
-    <script src="/commands/system.js?v=20261202_1"></script>
+    <script src="/commands/system.js?v=20261205_3"></script>
     <script src="/commands/timers.js?v=20261202_1"></script>
     <script src="/commands/inventory.js?v=20261202_1"></script>
     <script src="/commands/add.js?v=20261202_1"></script>
-    <script src="/commands/missions.js?v=20261202_1"></script>
+    <script src="/commands/missions.js?v=20261204_1"></script>
     <script src="/commands/history.js?v=20261202_1"></script>
     <script src="/commands/show.js?v=20261202_1"></script>
     <script src="/commands/read.js?v=20261202_1"></script>
@@ -53,20 +53,20 @@
     <script src="/commands/trash_history.js?v=20261202_1"></script>
     <script src="/commands/restore.js?v=20261202_1"></script>
     <script src="/commands/note_history.js?v=20261202_1"></script>
-    <script src="/commands/go_to.js?v=20261202_1"></script>
+    <script src="/commands/go_to.js?v=20261205_1"></script>
     <script src="/commands/building.js?v=20261202_1"></script>
     <script src="/commands/task.js?v=20261202_1"></script>
     <script src="/commands/theme.js?v=20261202_1"></script>
     <script src="/commands/fs.js?v=20261202_1"></script>
     <script src="/commands/support.js?v=20261202_1"></script>
     <script src="/commands/aliases.js?v=20261202_1"></script>
-    <script src="/commands/houses.js?v=20261202_1"></script>
+    <script src="/commands/houses.js?v=20261207_1"></script>
     <script src="/commands/cancel.js?v=20261202_1"></script>
     <script>if (window.CustomAliasesSync) window.CustomAliasesSync.applyStoredAliases();</script>
     
     <!-- 5. Справка и диспетчер должны подключаться ПОСЛЕ всех команд -->
     <script src="/commands/help.js?v=20261202_1"></script>
-    <script src="/commands.js?v=20261202_1"></script>
+    <script src="/commands.js?v=20261205_3"></script>
 </head>
 <body>
     <div class="terminal-container">
@@ -84,7 +84,7 @@
             <button type="button" class="quick-chip chip-login" onclick="reloadTerminalPage()">🔄 reload</button>
             <a href="/missions.html" class="quick-chip chip-login" onclick="return handleQuickNav(event, 'go to missions')" onauxclick="handleQuickNavAux(event, 'go to missions')">📋 Поручения</a>
             <a href="/dashboard.html" class="quick-chip chip-login" onclick="return handleQuickNav(event, 'go to dashboard')" onauxclick="handleQuickNavAux(event, 'go to dashboard')">🎛️ Dashboard</a>
-            <button type="button" class="quick-chip chip-login" onclick="executeCommand('download project')">💾 скачать код</button>
+            <button type="button" class="quick-chip chip-login" onclick="triggerQuickGoTo()">🧭 Go to</button>
             <button type="button" class="quick-chip" onclick="executeCommand('ls')">📁 файлы</button>
             <button type="button" class="quick-chip" onclick="executeCommand('fs export')">📦 zip</button>
             <button type="button" class="quick-chip" onclick="executeCommand('toggle theme')">🎨 toggle theme</button>
@@ -92,9 +92,6 @@
             <button type="button" class="quick-chip" onclick="executeCommand('show notes')">📝 notes</button>
             <button type="button" class="quick-chip" onclick="executeCommand('whoami')">👤 whoami</button>
             <button type="button" class="quick-chip" onclick="executeCommand('show date')">📅 date</button>
-            <a href="/house/index.html" class="quick-chip" onclick="return handleQuickNav(event, 'go to home 1')" onauxclick="handleQuickNavAux(event, 'go to home 1')">🏠 home 1</a>
-            <a href="/house2/index.html" class="quick-chip" onclick="return handleQuickNav(event, 'go to home 2')" onauxclick="handleQuickNavAux(event, 'go to home 2')">🏡 home 2</a>
-            <a href="/house3/index.html" class="quick-chip" onclick="return handleQuickNav(event, 'go to home 3')" onauxclick="handleQuickNavAux(event, 'go to home 3')">🏘️ home 3</a>
             <button type="button" id="terminal-bg-chip" class="quick-chip chip-login" onclick="triggerTerminalBackgroundPrompt()">⚡ Фон</button>
             <button type="button" class="quick-chip chip-login" onclick="executeCommand('login')">🔑 login</button>
             <button type="button" class="quick-chip chip-login" onclick="executeCommand('switch account')">🔄 switch account</button>
@@ -117,7 +114,7 @@
                 <button type="button" id="active-cmd-confirm" class="active-cmd-confirm" onclick="handleFormSubmit(event)" title="Подтвердить и выполнить">✅</button>
             </div>
             <div class="input-row">
-                <textarea rows="1" id="command-input" autofocus autocomplete="off" autocapitalize="sentences" placeholder="Команда (commands list, support, go to missions, home 1, home 2, home 3, history, write note)..."></textarea>
+                <textarea rows="1" id="command-input" autofocus autocomplete="off" autocapitalize="sentences" placeholder="Команда (commands list, support, go to, history, write note)..."></textarea>
                 <button type="button" id="send-btn" onclick="handleFormSubmit(event)">➔</button>
             </div>
         </form>
@@ -383,7 +380,7 @@ async function tickTimers() {
     const STORAGE_DRAFT_KEY = 'terminal_input_draft';
     const STORAGE_ACTIVE_CMD_KEY = 'terminal_active_cmd_prefix';
     const STORAGE_ACTIVE_STEP_LABEL_KEY = 'terminal_active_step_label';
-    const DEFAULT_INPUT_PLACEHOLDER = 'Команда (commands list, support, go to missions, home 1, home 2, home 3, history, write note)...';
+    const DEFAULT_INPUT_PLACEHOLDER = 'Команда (commands list, support, go to, history, write note)...';
 
     let pendingSteps = [];
     let pendingStepLabel = '';
@@ -393,7 +390,7 @@ async function tickTimers() {
         'to house', 'of house', 'in house',
         'with queue id', 'with queue', 'to thing',
         'with size', 'with name', 'in building', 'time',
-        'equal', 'at', 'to', 'thing'
+        'equal', 'at', 'to', 'thing', 'as'
     ]);
 
     function renderActiveCmdChips() {
@@ -489,6 +486,7 @@ async function tickTimers() {
         const isAddThingFlow = /^(?:add|create)\s+(?:(?:a|an|the)\s+)?thing$/.test(firstLower);
         const isAddLinkFlow = /^add\s+link$/.test(firstLower);
         const isAddRoomFlow = /^(?:add|create)\s+(?:(?:a|an|the)\s+)?room$/.test(firstLower);
+        const isCopyRoomFlow = /^(?:copy|duplicate|clone)\s+(?:(?:a|an|the)\s+)?room$/.test(firstLower) || firstLower === 'копировать комнату' || firstLower === 'скопировать комнату';
         const isMoveRoomFlow = /^move\s+(?:(?:the|a)\s+)?room$/.test(firstLower);
         const isMakeSizeRoomFlow = /^make\s+(?:(?:the|a)\s+)?size\s+of\s+room/.test(firstLower);
         const isMakeSizeFlow = /^make\s+(?:(?:the|a)\s+)?size/.test(firstLower) && !isMakeSizeRoomFlow;
@@ -556,6 +554,20 @@ async function tickTimers() {
             } else {
                 nextLabel = 'house';
                 nextPlaceholder = 'house: дом (Дом 1, Дом 2, Дом 3 или имя дома)...';
+            }
+        } else if (isCopyRoomFlow) {
+            if (remaining.length === 1) {
+                nextLabel = 'room';
+                nextPlaceholder = 'room: название или номер комнаты (напр: 5)...';
+            } else if (lastRemLower === 'as') {
+                nextLabel = 'as';
+                nextPlaceholder = 'as: имя новой комнаты (напр: 6)...';
+            } else if (lastRemLower === 'of house') {
+                nextLabel = 'of house';
+                nextPlaceholder = 'of house: номер или название дома...';
+            } else {
+                nextLabel = 'as';
+                nextPlaceholder = 'as: имя новой комнаты (напр: 6)...';
             }
         } else if (isMoveRoomFlow) {
             if (remaining.length === 1) {
@@ -760,6 +772,12 @@ function restoreConsoleHistory() {
         }
     }
 
+    function triggerQuickGoTo() {
+        const inp = document.getElementById('command-input');
+        if (inp) inp.focus();
+        executeCommand('go to');
+    }
+
     async function executeCommand(rawText, options = {}) {
         const prompt = document.getElementById('prompt');
         
@@ -859,9 +877,9 @@ function restoreConsoleHistory() {
 
         if (isEditCommand || isDeleteCommand || isPinCommand || isAddCommand || isEntityMutation) {
             if (result.editedEntity === 'history') {
-                await executeCommand('Show history');
+                await executeCommand('Show history', { isAutoRefresh: true });
             } else if (result.editedEntity === 'note') {
-                await executeCommand('Show notes');
+                await executeCommand('Show notes', { isAutoRefresh: true });
             }
         }
         return result;
@@ -1075,14 +1093,8 @@ function dismissTerminalBackgroundMode() {
     
 <script>
 if ('serviceWorker' in navigator) {
-    let swRefreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (swRefreshing) return;
-        swRefreshing = true;
-        window.location.reload();
-    });
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js?v=20261202_1', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('/service-worker.js?v=20261207_1', { updateViaCache: 'none' })
             .then((reg) => {
                 if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
             })

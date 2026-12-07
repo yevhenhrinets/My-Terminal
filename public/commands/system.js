@@ -100,21 +100,92 @@ CommandRegistry.register({
 });
 
 CommandRegistry.register({
-    names: ['reload', 'refresh', 'обновить', 'перезагрузить', 'оновити'],
+    names: [
+        'reload', 'reload page', 'refresh', 'refresh page', 'reload app', 'hard reload',
+        'обновить', 'обновить страницу', 'перезагрузить', 'перезагрузить страницу',
+        'оновити', 'оновити сторінку', 'перезавантажити', 'перезавантажити сторінку'
+    ],
     
-    description: 'Reload terminal page',
+    description: 'Вручную обновить страницу приложения (очистить кэш и перезагрузить)',
     category: 'System',
-    usage: 'reload | refresh',
+    usage: 'reload page | reload | refresh | обновить страницу',
     
     handler: async (parameters, options = {}) => {
         if (!(options && options.fromTwoStepBar) && parameters && parameters.raw_args && parameters.raw_args.trim()) {
-            return rejectInlineParamsError(parameters.matchedCmd || 'reload', '');
+            return rejectInlineParamsError(parameters.matchedCmd || 'reload page', '');
         }
         setTimeout(() => {
-            window.location.reload();
+            if (typeof window.reloadTerminalPage === 'function') {
+                window.reloadTerminalPage();
+            } else {
+                window.location.reload();
+            }
         }, 150);
-        return { response: '🔄 Обновление страницы терминала...', style: 'output-info', skipHistorySave: true };
+        return { response: '🔄 Обновление страницы и сброс кэша...', style: 'output-info', skipHistorySave: true };
     }
 });
 
+CommandRegistry.register({
+    names: [
+        'repeat last command', 'repeat command', 'repeat last', 'repeat', 'again',
+        'повторить последнюю команду', 'повтори последнюю команду', 'повторить команду', 'повторить', 'повтори',
+        'повторити останню команду', 'повторити команду', 'повторити'
+    ],
+
+    description: 'Повторить последнюю выполненную команду',
+    category: 'System',
+    usage: 'repeat last command | repeat | повторить',
+
+    handler: async (parameters, options = {}) => {
+        if (!(options && options.fromTwoStepBar) && parameters && parameters.raw_args && parameters.raw_args.trim()) {
+            return rejectInlineParamsError(parameters.matchedCmd || 'repeat last command', '');
+        }
+        const store = window.LastCommandRepeatSync;
+        const lastEntry = store && typeof store.getLast === 'function' ? store.getLast() : null;
+        if (!lastEntry || !lastEntry.rawText) {
+            return {
+                response: 'ℹ️ Нет предыдущей команды для повтора.',
+                style: 'output-info',
+                skipHistorySave: true,
+                skipRepeatSave: true
+            };
+        }
+
+        if (typeof window.processCommand !== 'function') {
+            return {
+                response: '❌ Обработчик команд не готов.',
+                style: 'output-error',
+                skipRepeatSave: true
+            };
+        }
+
+        const replayOpts = {
+            fromTwoStepBar: Boolean(lastEntry.options && lastEntry.options.fromTwoStepBar),
+            ...(Array.isArray(lastEntry.options && lastEntry.options.pendingSteps)
+                ? { pendingSteps: [...lastEntry.options.pendingSteps] }
+                : {}),
+            ...(lastEntry.options && lastEntry.options.stepPayload !== undefined && lastEntry.options.stepPayload !== null
+                ? { stepPayload: lastEntry.options.stepPayload }
+                : {}),
+            ...(lastEntry.options && lastEntry.options.stepLabel
+                ? { stepLabel: lastEntry.options.stepLabel }
+                : {}),
+            ...(options && options.houseRuntime ? { houseRuntime: options.houseRuntime } : {}),
+            ...(options && options.fromHouseUI ? { fromHouseUI: true } : {}),
+            isRepeatInvocation: true
+        };
+
+        const innerRes = await window.processCommand(lastEntry.rawText, replayOpts);
+        const label = lastEntry.displayText || lastEntry.rawText;
+        const innerMsg = innerRes && innerRes.response ? innerRes.response : 'Команда выполнена.';
+        return {
+            response: `🔁 Повтор \`${label}\`:\n${innerMsg}`,
+            style: (innerRes && innerRes.style) || 'output-success',
+            editedEntity: innerRes ? innerRes.editedEntity : null,
+            houseMutation: innerRes ? innerRes.houseMutation : null,
+            isHtml: Boolean(innerRes && innerRes.isHtml),
+            skipRepeatSave: true
+        };
+    }
+});
 

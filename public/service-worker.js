@@ -1,4 +1,4 @@
-const CACHE_NAME = 'terminal-v65';
+const CACHE_NAME = 'terminal-v72';
 
 const URLS_TO_CACHE = [
     '/',

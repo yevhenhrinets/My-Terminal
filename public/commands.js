@@ -1,5 +1,64 @@
 // commands.js — универсальный диспетчер с поддержкой 2/3-словных команд (включая go to ...)
 
+const LAST_REPEATABLE_CMD_STORAGE_KEY = 'terminal_last_repeatable_command_v1';
+const NON_REPEATABLE_CANONICAL_CMDS = new Set([
+    'repeat last command',
+    'clear',
+    'reload',
+    'continue'
+]);
+let inMemoryLastRepeatableCommand = null;
+
+function buildRepeatDisplayText(rawText, options) {
+    if (options && options.fromTwoStepBar && Array.isArray(options.pendingSteps) && options.pendingSteps.length > 0) {
+        const payload = String(options.stepPayload !== undefined ? options.stepPayload : rawText).trim();
+        const base = String(options.pendingSteps[0] || '').trim();
+        const middle = options.pendingSteps.slice(1);
+        return middle.length > 0
+            ? `${base} ${middle.join(' ')} ${payload}`.trim()
+            : `${base} ${payload}`.trim();
+    }
+    return String(rawText || '').trim();
+}
+
+function saveLastRepeatableCommand(entry) {
+    if (!entry || !entry.rawText) return;
+    inMemoryLastRepeatableCommand = entry;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(LAST_REPEATABLE_CMD_STORAGE_KEY, JSON.stringify(entry));
+        }
+    } catch (e) {}
+}
+
+function loadLastRepeatableCommand() {
+    if (inMemoryLastRepeatableCommand && inMemoryLastRepeatableCommand.rawText) {
+        return inMemoryLastRepeatableCommand;
+    }
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(LAST_REPEATABLE_CMD_STORAGE_KEY);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && parsed.rawText) {
+                    inMemoryLastRepeatableCommand = parsed;
+                    return parsed;
+                }
+            }
+        }
+    } catch (e) {}
+    return null;
+}
+
+function clearLastRepeatableCommand() {
+    inMemoryLastRepeatableCommand = null;
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(LAST_REPEATABLE_CMD_STORAGE_KEY);
+        }
+    } catch (e) {}
+}
+
 async function processCommand(rawText, options = {}) {
     const cleanRaw = String(rawText || '').trim().toLowerCase().replace(/\s+/g, ' ');
 
@@ -125,6 +184,33 @@ async function processCommand(rawText, options = {}) {
                 if (undoPre && window.CommandUndo && typeof window.CommandUndo.finalizePostSnapshot === 'function') {
                     window.CommandUndo.finalizePostSnapshot(undoPre, res, undoUser);
                 }
+
+                const canonicalCmd = window.CommandRegistry && typeof window.CommandRegistry.resolveName === 'function'
+                    ? (window.CommandRegistry.resolveName(lookupKey) || lookupKey)
+                    : lookupKey;
+                const isIntermediateStep = Boolean(commandSteps && commandSteps.length > 0) ||
+                    Boolean(commandPrefix) ||
+                    (inputValue !== null && inputValue !== undefined);
+                const shouldRecordRepeat = !(options && (options.isAutoRefresh || options.isRepeatInvocation)) &&
+                    !res.skipRepeatSave &&
+                    action !== 'clear' &&
+                    !NON_REPEATABLE_CANONICAL_CMDS.has(String(canonicalCmd || '').toLowerCase()) &&
+                    !isIntermediateStep;
+
+                if (shouldRecordRepeat) {
+                    saveLastRepeatableCommand({
+                        rawText: String(rawText || ''),
+                        displayText: buildRepeatDisplayText(rawText, options),
+                        canonicalCmd,
+                        options: {
+                            fromTwoStepBar: Boolean(options && options.fromTwoStepBar),
+                            pendingSteps: Array.isArray(options && options.pendingSteps) ? [...options.pendingSteps] : null,
+                            stepPayload: (options && options.stepPayload !== undefined) ? options.stepPayload : null,
+                            stepLabel: (options && options.stepLabel) ? String(options.stepLabel) : null
+                        },
+                        ts: Date.now()
+                    });
+                }
             }
         } catch (err) {
             console.error('Ошибка выполнения команды:', err);
@@ -145,4 +231,10 @@ async function processCommand(rawText, options = {}) {
 
 if (typeof window !== 'undefined') {
     window.processCommand = processCommand;
+    window.LastCommandRepeatSync = {
+        getLast: loadLastRepeatableCommand,
+        save: saveLastRepeatableCommand,
+        clear: clearLastRepeatableCommand
+    };
 }
+

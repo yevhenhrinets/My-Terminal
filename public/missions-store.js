@@ -1,13 +1,26 @@
 // missions-store.js — Надежное хранилище поручений (Missions) с фиксацией времени выполнения и таймзоны
-// Архитектура: Offline-First + Упорядоченная очередь мутаций (Ops Queue) + Монотонный замок выполнения + Единый облачный источник истины (Supabase REST)
-// Гарантия: если на другом устройстве дата добавления ниже даты выполнения (created_at <= completed_at), задача НИКОГДА не вернётся в невыполненные.
+// Архитектура: Строгая изоляция по пользователю + Single-User Admin Delegation + Offline-First + Monotonic Lock
+// Гарантии приватности:
+// 1. Поручения доступны только авторизованному пользователю-владельцу (строго по user.id).
+// 2. Админ может создавать поручения для конкретного одного пользователя; пользователь-получатель НИКОГДА не видит кто создал поручение.
+// 3. Админ может просматривать делегированные поручения строго ОДНОГО выбранного пользователя за раз (никогда всех или двух одновременно).
 
 (function(window) {
-    const STORAGE_KEY = 'cloud_missions_store';
-    const OPS_QUEUE_KEY = 'cloud_missions_ops_queue';
-    const COMPLETION_LOCKS_KEY = 'cloud_missions_completion_locks_v1';
-    const DELETED_KEY = 'cloud_missions_deleted';
-    const LAST_SYNC_KEY = 'cloud_missions_last_sync';
+    const STORAGE_KEY_PREFIX = 'cloud_missions_store';
+    const OPS_QUEUE_KEY_PREFIX = 'cloud_missions_ops_queue';
+    const COMPLETION_LOCKS_KEY_PREFIX = 'cloud_missions_completion_locks_v1';
+    const LAST_SYNC_KEY_PREFIX = 'cloud_missions_last_sync';
+    const LEGACY_KEYS = [
+        'cloud_missions_store',
+        'cloud_missions_ops_queue',
+        'cloud_missions_completion_locks_v1',
+        'cloud_missions_deleted',
+        'cloud_missions_last_sync'
+    ];
+
+    const SAFE_SELECT_COLUMNS_SELF = 'id,title,position,status,created_at,created_display,completed_at,completed_display,is_daily,completed_local_date,owner_id';
+    const SAFE_SELECT_COLUMNS_ADMIN = 'id,title,position,status,created_at,created_display,completed_at,completed_display,is_daily,completed_local_date,owner_id,is_delegated';
+    const SAFE_SELECT_COLUMNS_LEGACY = 'id,title,position,status,created_at,created_display,completed_at,completed_display,is_daily,completed_local_date';
 
     function getFormattedTimezone(dateInput = new Date()) {
         const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
@@ -94,7 +107,8 @@
         return Boolean(isCancelledStatus(raw) || raw.status === 'completed' || raw.completed_at);
     }
 
-    function normalizeRecord(raw) {
+    // Никогда не сохраняем и не возвращаем created_by / данные создателя на клиент
+    function normalizeRecord(raw, ownerFallback = null) {
         const cancelled = isCancelledStatus(raw);
         const isClosed = cancelled || Boolean(raw.completed_at || raw.status === 'completed');
         const createdAt = raw.created_at || new Date().toISOString();
@@ -104,6 +118,7 @@
         if (!completedLocalDate && isClosed && completedAt && dailyFlag) {
             completedLocalDate = getLocalDateKey(completedAt);
         }
+        const ownerId = raw.owner_id ? String(raw.owner_id) : (ownerFallback ? String(ownerFallback) : null);
         return {
             id: String(raw.id),
             title: String(raw.title || ''),
@@ -113,19 +128,18 @@
             created_display: raw.created_display || getFormattedTimezone(createdAt),
             completed_at: completedAt,
             completed_display: isClosed ? (raw.completed_display || getFormattedTimezone(completedAt)) : null,
-            created_by: raw.created_by || 'guest',
+            owner_id: ownerId,
             is_daily: dailyFlag,
             completed_local_date: isClosed ? completedLocalDate : null
         };
     }
 
-    function toDbRow(m) {
+    function toMutablePatchRow(m) {
         const cancelled = isCancelledStatus(m);
         const isClosed = cancelled || Boolean(m.completed_at || m.status === 'completed');
         const createdAt = m.created_at || new Date().toISOString();
         const dailyFlag = isDailyMission(m);
         return {
-            id: String(m.id),
             title: String(m.title || ''),
             position: Number(m.position) > 0 ? Number(m.position) : 1,
             status: cancelled ? 'cancelled' : (isClosed ? 'completed' : 'pending'),
@@ -133,9 +147,18 @@
             created_display: m.created_display || getFormattedTimezone(createdAt),
             completed_at: isClosed ? m.completed_at : null,
             completed_display: isClosed ? (m.completed_display || getFormattedTimezone(m.completed_at)) : null,
-            created_by: m.created_by || 'guest',
             is_daily: dailyFlag,
             completed_local_date: isClosed && m.completed_local_date ? String(m.completed_local_date) : null
+        };
+    }
+
+    function toInsertDbRow(m, ownerId, createdById, isDelegated) {
+        return {
+            id: String(m.id),
+            ...toMutablePatchRow(m),
+            owner_id: String(ownerId),
+            created_by: String(createdById),
+            is_delegated: Boolean(isDelegated)
         };
     }
 
@@ -149,16 +172,40 @@
         });
     }
 
+    function stripOwnerColumnsForLegacySelf(rows, ownerId) {
+        return (rows || []).map(row => {
+            if (!row || typeof row !== 'object') return row;
+            const copy = { ...row };
+            delete copy.owner_id;
+            delete copy.is_delegated;
+            if (!copy.created_by && ownerId) {
+                copy.created_by = String(ownerId);
+            }
+            return copy;
+        });
+    }
+
     function isMissingDailyColumnError(err) {
         if (!err) return false;
         const code = String(err.code || '').toUpperCase();
         const msg = String(err.message || err.details || err.hint || err || '').toLowerCase();
-        return code === 'PGRST204' || code === '42703' || msg.includes('is_daily') || msg.includes('completed_local_date');
+        return ((code === 'PGRST204' || code === '42703') && (msg.includes('is_daily') || msg.includes('completed_local_date')))
+            || msg.includes('is_daily')
+            || msg.includes('completed_local_date');
+    }
+
+    function isMissingOwnerColumnError(err) {
+        if (!err) return false;
+        const code = String(err.code || '').toUpperCase();
+        const msg = String(err.message || err.details || err.hint || err || '').toLowerCase();
+        return ((code === 'PGRST204' || code === '42703') && (msg.includes('owner_id') || msg.includes('is_delegated')))
+            || msg.includes('owner_id')
+            || msg.includes('is_delegated');
     }
 
     function rowDiffersFromDb(localNorm, remoteRaw) {
         if (!remoteRaw) return true;
-        const r = normalizeRecord(remoteRaw);
+        const r = normalizeRecord(remoteRaw, localNorm.owner_id);
         return (
             localNorm.status !== r.status ||
             Number(localNorm.position) !== Number(r.position) ||
@@ -197,6 +244,89 @@
         );
     }
 
+    function isRealAuthUser(user) {
+        return Boolean(user && !user.isGuest && user.id && String(user.id).trim() !== '' && String(user.id) !== 'guest');
+    }
+
+    function checkIsAdmin(user) {
+        if (!isRealAuthUser(user)) return false;
+        if (typeof window.isAdminUser === 'function') {
+            return Boolean(window.isAdminUser(user));
+        }
+        const role = String(user.role || '').toLowerCase().trim();
+        const email = String(user.email || '').toLowerCase().trim();
+        return ['root', 'support', 'admin'].includes(role) || email === 'yevhenhrinets@gmail.com' || email === 'e.grinec@gmail.com';
+    }
+
+    function validateSingleUserId(rawId) {
+        if (Array.isArray(rawId) || (rawId && typeof rawId === 'object')) {
+            throw new Error('Нельзя выбирать несколько пользователей одновременно. Укажите одного конкретного пользователя.');
+        }
+        const str = String(rawId || '').trim();
+        const lower = str.toLowerCase();
+        if (!str || str === 'guest' || lower === 'all' || lower === '*' || lower === 'все' || lower === 'всі' || lower === 'everyone' || lower === 'any' || lower === 'both') {
+            throw new Error('Нельзя выбирать всех или нескольких пользователей. Выберите одного конкретного пользователя.');
+        }
+        if (/[,;|\s]/.test(str)) {
+            throw new Error('Укажите ровно одного пользователя (множественный выбор запрещён).');
+        }
+        return str;
+    }
+
+    function validateSingleQueryInput(rawInput) {
+        if (Array.isArray(rawInput)) {
+            throw new Error('Нельзя запрашивать нескольких пользователей одновременно.');
+        }
+        const trimmed = String(rawInput || '').trim();
+        const lower = trimmed.toLowerCase();
+        if (!trimmed) {
+            throw new Error('Укажите email, никнейм или ID одного пользователя.');
+        }
+        if (
+            lower === '*' ||
+            lower === 'all' ||
+            lower === 'все' ||
+            lower === 'всі' ||
+            lower === 'всех' ||
+            lower === 'всем' ||
+            lower === 'everyone' ||
+            lower === 'any' ||
+            lower === 'both' ||
+            /[,;|]/.test(trimmed)
+        ) {
+            throw new Error('Запрещено просматривать или выбирать всех или сразу нескольких пользователей. Укажите только ОДНОГО конкретного пользователя.');
+        }
+        const emailMatches = trimmed.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
+        if (emailMatches.length > 1) {
+            throw new Error('Нельзя указать два и более email одновременно. Укажите только одного пользователя.');
+        }
+        const uuidMatches = trimmed.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi) || [];
+        if (uuidMatches.length > 1) {
+            throw new Error('Нельзя указать несколько ID пользователей одновременно. Укажите только одного пользователя.');
+        }
+        return trimmed;
+    }
+
+    function sanitizeProfileRecord(row) {
+        if (!row || !row.id) return null;
+        return {
+            id: String(row.id),
+            email: row.email ? String(row.email) : '',
+            name: row.name ? String(row.name) : '',
+            nickname: row.nickname ? String(row.nickname) : '',
+            role: row.role ? String(row.role) : 'user'
+        };
+    }
+
+    function formatProfileLabel(profile) {
+        if (!profile) return 'Пользователь';
+        const displayName = profile.name || profile.nickname || profile.email || profile.id;
+        if (profile.email && displayName !== profile.email) {
+            return `${displayName} (${profile.email})`;
+        }
+        return displayName;
+    }
+
     class MissionsStoreClass {
         constructor() {
             this.missions = [];
@@ -206,16 +336,124 @@
             this.isSyncingWithSupabase = false;
             this._activeSyncPromise = null;
             this._syncRequestedAgain = false;
-            this.syncStatus = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 'offline' : 'local';
+            this.actorUser = null;
+            this.isAuthenticated = false;
+            this.isAdmin = false;
+            this.scopeMode = 'unauthenticated'; // 'unauthenticated' | 'self' | 'admin_delegated'
+            this.targetUserId = null;
+            this.targetUserLabel = '';
+            this.targetUserProfile = null;
+            this.authReady = false;
+            this._missingOwnerColumnsInDb = false;
+            this._missingDailyColumnsInDb = false;
+            this.syncStatus = 'auth_required';
             this.lastError = null;
-            this.lastSyncTime = localStorage.getItem(LAST_SYNC_KEY) || null;
+            this.lastSyncTime = null;
             this.remoteCount = null;
             this.init();
         }
 
-        loadCompletionLocks() {
+        getScopeSuffix() {
+            if (!this.isAuthenticated || !this.targetUserId) return null;
+            if (this.scopeMode === 'admin_delegated') {
+                return `admin_for::${this.targetUserId}`;
+            }
+            return `u::${this.targetUserId}`;
+        }
+
+        getScopedKeys() {
+            const suffix = this.getScopeSuffix();
+            if (!suffix) return null;
+            return {
+                storageKey: `${STORAGE_KEY_PREFIX}::${suffix}`,
+                opsKey: `${OPS_QUEUE_KEY_PREFIX}::${suffix}`,
+                locksKey: `${COMPLETION_LOCKS_KEY_PREFIX}::${suffix}`,
+                lastSyncKey: `${LAST_SYNC_KEY_PREFIX}::${suffix}`
+            };
+        }
+
+        getScopeInfo() {
+            return {
+                authReady: this.authReady,
+                isAuthenticated: this.isAuthenticated,
+                isAdmin: this.isAdmin,
+                actorUserId: this.actorUser ? this.actorUser.id : null,
+                actorEmail: this.actorUser ? this.actorUser.email : null,
+                scopeMode: this.scopeMode,
+                mode: this.scopeMode,
+                targetUserId: this.targetUserId,
+                targetUserLabel: this.targetUserLabel,
+                targetUserProfile: this.targetUserProfile ? { ...this.targetUserProfile } : null
+            };
+        }
+
+        purgeLegacyUnscopedStorage() {
             try {
-                const raw = localStorage.getItem(COMPLETION_LOCKS_KEY);
+                LEGACY_KEYS.forEach(k => localStorage.removeItem(k));
+            } catch (e) {}
+        }
+
+        clearInMemoryScopeState(nextSyncStatus = null) {
+            this.missions = [];
+            this.pendingOps = [];
+            this.completionLocks = {};
+            this.opSeqCounter = 0;
+            this.remoteCount = null;
+            this.lastError = null;
+            this.lastSyncTime = null;
+            if (nextSyncStatus) {
+                this.syncStatus = nextSyncStatus;
+            }
+        }
+
+        loadScopedStateFromStorage() {
+            const keys = this.getScopedKeys();
+            this.clearInMemoryScopeState();
+            if (!keys) {
+                this.syncStatus = 'auth_required';
+                this.notify();
+                return;
+            }
+
+            this.lastSyncTime = localStorage.getItem(keys.lastSyncKey) || null;
+            this.completionLocks = this.loadCompletionLocks();
+
+            try {
+                const opsRaw = localStorage.getItem(keys.opsKey);
+                const parsedOps = opsRaw ? JSON.parse(opsRaw) : [];
+                this.pendingOps = Array.isArray(parsedOps) ? parsedOps : [];
+                this.opSeqCounter = this.pendingOps.reduce((max, op) => Math.max(max, Number(op.seq) || 0), 0);
+            } catch (e) {
+                this.pendingOps = [];
+            }
+
+            const saved = localStorage.getItem(keys.storageKey);
+            if (saved) {
+                try {
+                    const parsed = JSON.parse(saved);
+                    if (Array.isArray(parsed)) {
+                        const normalized = parsed.map(r => normalizeRecord(r, this.targetUserId));
+                        this.syncLocksFromList(normalized);
+                        const safe = this.enforceCompletionWatermark(normalized).list;
+                        this.missions = safe;
+                        this.resetExpiredDailyMissions(false);
+                        this.reindexActiveMissions();
+                    }
+                } catch (e) {
+                    console.error('Ошибка парсинга заданий из localStorage:', e);
+                    this.missions = [];
+                }
+            }
+
+            this.syncStatus = (typeof navigator !== 'undefined' && navigator.onLine === false) ? 'offline' : 'local';
+            this.notify();
+        }
+
+        loadCompletionLocks() {
+            const keys = this.getScopedKeys();
+            if (!keys) return {};
+            try {
+                const raw = localStorage.getItem(keys.locksKey);
                 const parsed = raw ? JSON.parse(raw) : {};
                 return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
             } catch (e) {
@@ -225,8 +463,10 @@
 
         saveCompletionLocks(map) {
             this.completionLocks = (map && typeof map === 'object') ? map : {};
+            const keys = this.getScopedKeys();
+            if (!keys) return;
             try {
-                localStorage.setItem(COMPLETION_LOCKS_KEY, JSON.stringify(this.completionLocks));
+                localStorage.setItem(keys.locksKey, JSON.stringify(this.completionLocks));
             } catch (e) {}
         }
 
@@ -290,14 +530,12 @@
             return locks;
         }
 
-        // Если дата добавления записи ниже/равна дате выполнения/отмены и не было явного более позднего возврата —
-        // задача НЕ имеет права возвращаться в невыполненные (pending).
         enforceCompletionWatermark(list, locksOverride = null) {
             const locks = locksOverride || this.loadCompletionLocks();
             const healedIds = new Set();
 
             const result = (list || []).map(item => {
-                const norm = normalizeRecord(item);
+                const norm = normalizeRecord(item, this.targetUserId);
                 const lock = locks[norm.id];
                 if (!lock || !lock.completed_at) {
                     if (norm.completed_at) this.recordCompletionLock(norm);
@@ -309,14 +547,12 @@
                 const lockStatus = lock.status === 'cancelled' ? 'cancelled' : 'completed';
 
                 if (norm.status === 'pending') {
-                    // Критическая гарантия: если дата добавления <= дате закрытия — в невыполненные больше не возвращаем!
                     if (itemCreatedMs <= lockCompletedMs) {
                         norm.status = lockStatus;
                         norm.completed_at = lock.completed_at;
                         norm.completed_display = lock.completed_display || getFormattedTimezone(lock.completed_at);
                         healedIds.add(norm.id);
                     } else {
-                        // Явный ручной restore на другом устройстве (created_at > completed_at) снимает блокировку
                         this.removeCompletionLock(norm.id);
                     }
                 } else {
@@ -334,95 +570,456 @@
             return { list: result, healedIds };
         }
 
-        init() {
-            this.completionLocks = this.loadCompletionLocks();
+        applyAuthUserState(user) {
+            const prevActorId = this.actorUser ? this.actorUser.id : null;
+            const prevAuth = this.isAuthenticated;
 
-            // 1. Загружаем отложенную очередь оффлайн-операций и очищаем устаревший legacy-ключ DELETED_KEY
+            if (!isRealAuthUser(user)) {
+                this.actorUser = null;
+                this.isAuthenticated = false;
+                this.isAdmin = false;
+                this.scopeMode = 'unauthenticated';
+                this.targetUserId = null;
+                this.targetUserLabel = '';
+                this.targetUserProfile = null;
+                this.clearInMemoryScopeState('auth_required');
+                this.notify();
+                return false;
+            }
+
+            const newActorId = String(user.id);
+            this.actorUser = {
+                id: newActorId,
+                email: user.email ? String(user.email) : '',
+                name: user.name ? String(user.name) : '',
+                nickname: user.nickname ? String(user.nickname) : '',
+                role: user.role ? String(user.role) : 'user',
+                isGuest: false
+            };
+            this.isAuthenticated = true;
+            this.isAdmin = checkIsAdmin(this.actorUser);
+
+            const actorChanged = !prevAuth || prevActorId !== newActorId;
+            if (actorChanged || (this.scopeMode === 'admin_delegated' && !this.isAdmin) || !this.targetUserId) {
+                this.scopeMode = 'self';
+                this.targetUserId = newActorId;
+                this.targetUserLabel = formatProfileLabel(this.actorUser);
+                this.targetUserProfile = sanitizeProfileRecord(this.actorUser);
+                this.loadScopedStateFromStorage();
+                return true;
+            }
+
+            return false;
+        }
+
+        async refreshAuthContext(opts = {}) {
+            const doSync = opts && opts.sync !== false;
+            let user = null;
             try {
-                const opsRaw = localStorage.getItem(OPS_QUEUE_KEY);
-                const parsedOps = opsRaw ? JSON.parse(opsRaw) : [];
-                this.pendingOps = Array.isArray(parsedOps) ? parsedOps : [];
-
-                const legacyBulkDeletes = this.pendingOps.filter(o => o && o.type === 'delete' && !o.userInitiated);
-                if (legacyBulkDeletes.length > 3) {
-                    this.pendingOps = this.pendingOps.filter(o => !(o && o.type === 'delete' && !o.userInitiated));
-                    this.saveOpsQueue();
+                if (typeof window.fetchCurrentUser === 'function') {
+                    user = await window.fetchCurrentUser(true);
+                } else if (typeof window.getCachedAuthUser === 'function') {
+                    user = window.getCachedAuthUser();
                 }
-
-                this.opSeqCounter = this.pendingOps.reduce((max, op) => Math.max(max, Number(op.seq) || 0), 0);
             } catch (e) {
-                this.pendingOps = [];
+                user = null;
+            }
+
+            this.authReady = true;
+            this.applyAuthUserState(user);
+
+            if (this.isAuthenticated && doSync) {
+                await this.trySyncSupabase(false).catch(() => {});
+            }
+            return this.getScopeInfo();
+        }
+
+        async ensureSelfScope(opts = {}) {
+            const user = (opts && opts.user) || (typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : null);
+            this.authReady = true;
+            this.applyAuthUserState(user);
+
+            if (!this.isAuthenticated || !this.actorUser) {
+                throw new Error('Требуется вход в аккаунт (команда login). Поручения доступны только авторизованному пользователю.');
+            }
+
+            if (this.scopeMode !== 'self' || this.targetUserId !== this.actorUser.id) {
+                this.scopeMode = 'self';
+                this.targetUserId = this.actorUser.id;
+                this.targetUserLabel = formatProfileLabel(this.actorUser);
+                this.targetUserProfile = sanitizeProfileRecord(this.actorUser);
+                this.loadScopedStateFromStorage();
+            }
+
+            if (opts && opts.sync) {
+                await this.trySyncSupabase(Boolean(opts.throwOnError)).catch(err => {
+                    if (opts.throwOnError) throw err;
+                });
+            }
+            return this.getScopeInfo();
+        }
+
+        async setScopeToSelf(opts = {}) {
+            return await this.ensureSelfScope(opts);
+        }
+
+        async setAdminTargetUser(targetUserInput, opts = {}) {
+            const currentActor = typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : this.actorUser;
+            this.authReady = true;
+            this.applyAuthUserState(currentActor);
+
+            if (!this.isAuthenticated || !this.actorUser) {
+                throw new Error('Требуется вход в аккаунт.');
+            }
+            if (!this.isAdmin) {
+                throw new Error('Доступ запрещён: просмотр и создание поручений для других пользователей доступны только администратору.');
+            }
+
+            if (targetUserInput === null || targetUserInput === 'self') {
+                return await this.setScopeToSelf(opts);
+            }
+
+            const rawId = typeof targetUserInput === 'object' && targetUserInput !== null
+                ? targetUserInput.id
+                : targetUserInput;
+            const singleId = validateSingleUserId(rawId);
+
+            if (singleId === this.actorUser.id) {
+                return await this.setScopeToSelf(opts);
+            }
+
+            // Строго сбрасываем текущее состояние перед загрузкой другого одиночного пользователя
+            this.clearInMemoryScopeState();
+            this.scopeMode = 'admin_delegated';
+            this.targetUserId = singleId;
+            this.targetUserProfile = (typeof targetUserInput === 'object' && targetUserInput !== null)
+                ? sanitizeProfileRecord(targetUserInput)
+                : { id: singleId, email: '', name: '', nickname: '', role: 'user' };
+            this.targetUserLabel = formatProfileLabel(this.targetUserProfile);
+            this.loadScopedStateFromStorage();
+
+            if (opts && opts.sync !== false) {
+                await this.trySyncSupabase(Boolean(opts.throwOnError));
+            }
+            return this.getScopeInfo();
+        }
+
+        // Загрузка списка профилей ТОЛЬКО для админа (чтобы выбрать ровно ОДНОГО пользователя; никаких поручений при этом не загружается)
+        async listSelectableUsersForAdmin() {
+            const actor = typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : this.actorUser;
+            if (!isRealAuthUser(actor) || !checkIsAdmin(actor)) {
+                throw new Error('Доступ запрещён: список пользователей доступен только администратору.');
+            }
+
+            if (!window.supabaseClient && !window.supabaseDirectApi) {
+                return [];
             }
 
             try {
-                localStorage.removeItem(DELETED_KEY);
-            } catch (e) {}
-
-            // 2. Загружаем локальный кэш поручений и применяем защиту от отката выполненных задач
-            const saved = localStorage.getItem(STORAGE_KEY);
-            if (saved) {
-                try {
-                    const parsed = JSON.parse(saved);
-                    if (Array.isArray(parsed)) {
-                        const normalized = parsed.map(normalizeRecord);
-                        this.syncLocksFromList(normalized);
-                        const safe = this.enforceCompletionWatermark(normalized).list;
-                        this.missions = safe;
-                        this.resetExpiredDailyMissions(false);
-                        this.reindexActiveMissions();
+                let rows = [];
+                if (window.supabaseClient) {
+                    const { data, error } = await window.supabaseClient
+                        .from('profiles')
+                        .select('id,email,name,nickname,role')
+                        .order('email', { ascending: true });
+                    if (!error && Array.isArray(data)) {
+                        rows = data;
                     }
-                } catch (e) {
-                    console.error('Ошибка парсинга заданий из localStorage:', e);
-                    this.missions = [];
+                } else if (window.supabaseDirectApi) {
+                    const data = await window.supabaseDirectApi.select('profiles', 'select=id,email,name,nickname,role&order=email.asc');
+                    if (Array.isArray(data)) rows = data;
                 }
-            } else {
-                this.missions = [];
+
+                const byId = new Map();
+                rows.forEach(r => {
+                    const clean = sanitizeProfileRecord(r);
+                    if (clean && clean.id !== actor.id) {
+                        byId.set(clean.id, clean);
+                    }
+                });
+                return Array.from(byId.values());
+            } catch (e) {
+                return [];
+            }
+        }
+
+        // Разрешение ровно ОДНОГО пользователя по email, никнейму или UUID (только для админа)
+        async resolveSingleTargetUser(queryInput) {
+            const actor = typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : this.actorUser;
+            if (!isRealAuthUser(actor) || !checkIsAdmin(actor)) {
+                throw new Error('Доступ запрещён: выбор целевого пользователя доступен только администратору.');
             }
 
-            // 3. Автоматические слушатели сети, фокуса и других вкладок
+            const query = validateSingleQueryInput(queryInput);
+            const qLower = query.toLowerCase();
+
+            if (qLower === 'me' || qLower === 'self' || qLower === 'я' || qLower === 'себе' || qLower === String(actor.email || '').toLowerCase() || query === actor.id) {
+                return sanitizeProfileRecord(actor);
+            }
+
+            const users = await this.listSelectableUsersForAdmin();
+
+            // 1. Точное совпадение по UUID или email
+            const exactMatches = users.filter(u =>
+                String(u.id) === query ||
+                String(u.email || '').toLowerCase() === qLower
+            );
+            if (exactMatches.length === 1) {
+                return exactMatches[0];
+            }
+            if (exactMatches.length > 1) {
+                throw new Error('Найдено несколько совпадений. Укажите точный ID или email одного пользователя.');
+            }
+
+            // 2. Точное совпадение по nickname или name
+            const nameMatches = users.filter(u =>
+                String(u.nickname || '').toLowerCase() === qLower ||
+                String(u.name || '').toLowerCase() === qLower
+            );
+            if (nameMatches.length === 1) {
+                return nameMatches[0];
+            }
+            if (nameMatches.length > 1) {
+                throw new Error(`Найдено ${nameMatches.length} пользователей с таким именем. Укажите точный email или ID одного пользователя.`);
+            }
+
+            // 3. Прямой точечный поиск в Supabase (если общий список profiles ограничен RLS)
+            if (window.supabaseClient) {
+                const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query);
+                if (isUuid) {
+                    const { data } = await window.supabaseClient
+                        .from('profiles')
+                        .select('id,email,name,nickname,role')
+                        .eq('id', query)
+                        .limit(2);
+                    if (Array.isArray(data) && data.length === 1) return sanitizeProfileRecord(data[0]);
+                } else if (query.includes('@')) {
+                    const { data } = await window.supabaseClient
+                        .from('profiles')
+                        .select('id,email,name,nickname,role')
+                        .ilike('email', query)
+                        .limit(2);
+                    if (Array.isArray(data) && data.length === 1) return sanitizeProfileRecord(data[0]);
+                }
+            }
+
+            // 4. Частичное совпадение по подстроке — только если найден ровно ОДИН кандидат
+            const partial = users.filter(u =>
+                String(u.email || '').toLowerCase().includes(qLower) ||
+                String(u.nickname || '').toLowerCase().includes(qLower) ||
+                String(u.name || '').toLowerCase().includes(qLower)
+            );
+            if (partial.length === 1) {
+                return partial[0];
+            }
+            if (partial.length > 1) {
+                throw new Error(`Найдено несколько пользователей (${partial.length}). Укажите точный email одного пользователя.`);
+            }
+
+            throw new Error(`Пользователь "${query}" не найден. Убедитесь, что он входил в систему хотя бы раз, и укажите точный email или ID.`);
+        }
+
+        // Изолированный просмотр делегированных поручений для ОДНОГО пользователя (без смешивания с текущим self-стором)
+        async fetchDelegatedMissionsForSingleUser(targetUserInput) {
+            const actor = typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : this.actorUser;
+            if (!isRealAuthUser(actor) || !checkIsAdmin(actor)) {
+                throw new Error('Доступ запрещён: просмотр поручений пользователя доступен только администратору.');
+            }
+            const target = typeof targetUserInput === 'object' && targetUserInput && targetUserInput.id
+                ? sanitizeProfileRecord(targetUserInput)
+                : await this.resolveSingleTargetUser(targetUserInput);
+
+            const targetId = validateSingleUserId(target.id);
+            if (targetId === actor.id) {
+                throw new Error('Для просмотра своих поручений используйте команду `missions`.');
+            }
+
+            const raw = await this.fetchRemoteMissionsForScope({
+                mode: 'admin_delegated',
+                targetUserId: targetId
+            });
+            const normalized = (raw || []).map(r => normalizeRecord(r, targetId));
+            return {
+                targetUser: target,
+                active: sortActiveList(normalized),
+                completed: normalized.filter(m => isClosedMission(m)).sort((a, b) => toTimeMs(b.completed_at) - toTimeMs(a.completed_at))
+            };
+        }
+
+        // Создание поручения админом для ОДНОГО конкретного пользователя (без раскрытия создателя пользователю)
+        async createDelegatedMissionForUser(targetUserInput, title, placement = 'end', isDaily = false) {
+            const actor = typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : this.actorUser;
+            if (!isRealAuthUser(actor) || !checkIsAdmin(actor)) {
+                throw new Error('Доступ запрещён: создавать поручения для других пользователей может только администратор.');
+            }
+
+            const cleanTitle = (title || '').trim();
+            if (!cleanTitle) throw new Error('Текст поручения не может быть пустым');
+
+            const target = typeof targetUserInput === 'object' && targetUserInput && targetUserInput.id
+                ? sanitizeProfileRecord(targetUserInput)
+                : await this.resolveSingleTargetUser(targetUserInput);
+            const targetId = validateSingleUserId(target.id);
+
+            if (targetId === actor.id) {
+                await this.ensureSelfScope({ user: actor, sync: false });
+                return {
+                    targetUser: target,
+                    mission: await this.addMission(cleanTitle, actor.id, placement, isDaily)
+                };
+            }
+
+            // Если сейчас активен именно этот targetUser — работаем через активный single-user стор
+            if (this.scopeMode === 'admin_delegated' && this.targetUserId === targetId) {
+                const mission = await this.addMission(cleanTitle, actor.id, placement, isDaily);
+                return { targetUser: target, mission };
+            }
+
+            const dailyFlag = Boolean(isDaily);
+            const isStart = !dailyFlag && (placement === 'start' || placement === 'top' || placement === 'beginning');
+
+            let existingRemote = [];
+            try {
+                existingRemote = await this.fetchRemoteMissionsForScope({
+                    mode: 'admin_delegated',
+                    targetUserId: targetId
+                });
+            } catch (err) {
+                if (isMissingOwnerColumnError(err)) {
+                    throw new Error('Для назначения поручений другим пользователям обновите схему таблицы missions в Supabase (добавьте owner_id и is_delegated через "Схема таблицы Supabase SQL").');
+                }
+                throw err;
+            }
+
+            const activeExisting = sortActiveList((existingRemote || []).map(r => normalizeRecord(r, targetId)));
+            const now = new Date();
+            const targetPosition = isStart
+                ? 1
+                : (activeExisting.length > 0 ? Math.max(...activeExisting.map(m => Number(m.position) || 0)) + 1 : 1);
+
+            const newMission = normalizeRecord({
+                id: 'm_' + now.getTime() + '_' + Math.random().toString(36).substring(2, 7),
+                title: cleanTitle,
+                position: targetPosition,
+                status: 'pending',
+                created_at: now.toISOString(),
+                created_display: getFormattedTimezone(now),
+                completed_at: null,
+                completed_display: null,
+                owner_id: targetId,
+                is_daily: dailyFlag,
+                completed_local_date: null
+            }, targetId);
+
+            if (isStart && activeExisting.length > 0) {
+                for (let idx = 0; idx < activeExisting.length; idx++) {
+                    const ex = activeExisting[idx];
+                    await this.patchRemoteMission(ex.id, { position: idx + 2 }, {
+                        mode: 'admin_delegated',
+                        targetUserId: targetId
+                    });
+                }
+            }
+
+            const insertRow = toInsertDbRow(newMission, targetId, actor.id, true);
+            await this.insertRemoteMissions([insertRow], {}, {
+                mode: 'admin_delegated',
+                targetUserId: targetId
+            });
+
+            return { targetUser: target, mission: newMission };
+        }
+
+        // Удаление одного поручения админом у конкретного targetUserId (для undo)
+        async deleteDelegatedMissionForUser(targetUserId, missionId) {
+            const actor = typeof window.fetchCurrentUser === 'function' ? await window.fetchCurrentUser(true) : this.actorUser;
+            if (!isRealAuthUser(actor) || !checkIsAdmin(actor)) {
+                throw new Error('Доступ запрещён.');
+            }
+            const cleanTargetId = validateSingleUserId(targetUserId);
+            if (this.scopeMode === 'admin_delegated' && this.targetUserId === cleanTargetId) {
+                return await this.deleteMission(missionId);
+            }
+            await this.deleteRemoteMission(String(missionId), {
+                mode: 'admin_delegated',
+                targetUserId: cleanTargetId
+            });
+            return true;
+        }
+
+        init() {
+            this.purgeLegacyUnscopedStorage();
+
+            // Синхронное чтение кэшированного реального пользователя (если есть) до асинхронной проверки сессии
+            let cachedUser = null;
+            try {
+                if (typeof window.getCachedAuthUser === 'function') {
+                    cachedUser = window.getCachedAuthUser();
+                } else {
+                    const raw = localStorage.getItem('terminal_cached_auth_user');
+                    if (raw) cachedUser = JSON.parse(raw);
+                }
+            } catch (e) {
+                cachedUser = null;
+            }
+
+            if (isRealAuthUser(cachedUser)) {
+                this.applyAuthUserState(cachedUser);
+            } else {
+                this.applyAuthUserState(null);
+            }
+
             if (typeof window !== 'undefined') {
                 window.addEventListener('online', () => {
-                    this.trySyncSupabase(false).catch(() => {});
+                    if (this.isAuthenticated) {
+                        this.trySyncSupabase(false).catch(() => {});
+                    }
                 });
 
                 window.addEventListener('offline', () => {
-                    this.syncStatus = 'offline';
+                    this.syncStatus = this.isAuthenticated ? 'offline' : 'auth_required';
                     this.notify();
                 });
 
                 window.addEventListener('focus', () => {
-                    if (navigator.onLine !== false) {
+                    if (this.isAuthenticated && navigator.onLine !== false) {
                         this.trySyncSupabase(false).catch(() => {});
                     }
                 });
 
                 document.addEventListener('visibilitychange', () => {
-                    if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+                    if (document.visibilityState === 'visible' && this.isAuthenticated && navigator.onLine !== false) {
                         this.trySyncSupabase(false).catch(() => {});
-                    } else if (document.visibilityState === 'hidden' && navigator.onLine !== false) {
+                    } else if (document.visibilityState === 'hidden' && this.isAuthenticated && navigator.onLine !== false) {
                         this.flushPendingWithKeepalive();
                     }
                 });
 
                 window.addEventListener('pagehide', () => {
-                    if (navigator.onLine !== false) {
+                    if (this.isAuthenticated && navigator.onLine !== false) {
                         this.flushPendingWithKeepalive();
                     }
                 });
 
                 window.addEventListener('storage', (event) => {
-                    if (event.key === COMPLETION_LOCKS_KEY) {
+                    if (event.key === 'terminal_cached_auth_user') {
+                        this.refreshAuthContext({ sync: true }).catch(() => {});
+                        return;
+                    }
+                    const keys = this.getScopedKeys();
+                    if (!keys) return;
+                    if (event.key === keys.locksKey) {
                         this.completionLocks = this.loadCompletionLocks();
                     }
-                    if (event.key === STORAGE_KEY && event.newValue) {
+                    if (event.key === keys.storageKey && event.newValue) {
                         try {
                             const parsed = JSON.parse(event.newValue);
                             if (Array.isArray(parsed)) {
-                                this.missions = this.enforceCompletionWatermark(parsed.map(normalizeRecord)).list;
+                                this.missions = this.enforceCompletionWatermark(parsed.map(r => normalizeRecord(r, this.targetUserId))).list;
                                 this.notify();
                             }
                         } catch (e) {}
-                    } else if (event.key === OPS_QUEUE_KEY && event.newValue) {
+                    } else if (event.key === keys.opsKey && event.newValue) {
                         try {
                             const parsedOps = JSON.parse(event.newValue);
                             if (Array.isArray(parsedOps)) {
@@ -432,18 +1029,33 @@
                         } catch (e) {}
                     }
                 });
+
+                if (window.supabaseClient && window.supabaseClient.auth && typeof window.supabaseClient.auth.onAuthStateChange === 'function') {
+                    window.supabaseClient.auth.onAuthStateChange((event, session) => {
+                        if (event === 'SIGNED_OUT' || !session || !session.user) {
+                            this.applyAuthUserState(null);
+                            this.authReady = true;
+                        } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') {
+                            this.refreshAuthContext({ sync: true }).catch(() => {});
+                        }
+                    });
+                }
             }
 
-            // 4. Немедленная начальная синхронизация с Supabase при открытии страницы
-            this.trySyncSupabase(false).catch(err => {
-                console.warn('Начальная синхронизация поручений:', err);
+            // Асинхронная проверка текущей сессии и начальная синхронизация строго по пользователю
+            this.refreshAuthContext({ sync: true }).catch(err => {
+                console.warn('Начальная проверка сессии поручений:', err);
             });
         }
 
         saveLocal() {
+            const keys = this.getScopedKeys();
+            if (!keys) return;
             try {
                 this.syncLocksFromList(this.missions);
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(this.missions));
+                const sanitized = (this.missions || []).map(r => normalizeRecord(r, this.targetUserId));
+                this.missions = sanitized;
+                localStorage.setItem(keys.storageKey, JSON.stringify(sanitized));
                 this.notify();
             } catch (e) {
                 console.error('Ошибка сохранения заданий в localStorage:', e);
@@ -451,8 +1063,10 @@
         }
 
         saveOpsQueue() {
+            const keys = this.getScopedKeys();
+            if (!keys) return;
             try {
-                localStorage.setItem(OPS_QUEUE_KEY, JSON.stringify(this.pendingOps));
+                localStorage.setItem(keys.opsKey, JSON.stringify(this.pendingOps));
             } catch (e) {
                 console.error('Ошибка сохранения очереди операций в localStorage:', e);
             }
@@ -487,7 +1101,8 @@
                     lastError: this.lastError,
                     lastSyncTime: this.lastSyncTime,
                     remoteCount: this.remoteCount,
-                    pendingOpsCount: this.getPendingOpsCount()
+                    pendingOpsCount: this.getPendingOpsCount(),
+                    scope: this.getScopeInfo()
                 }
             }));
         }
@@ -514,10 +1129,9 @@
         }
 
         resetExpiredDailyMissions(persist = true) {
-            if (!Array.isArray(this.missions) || this.missions.length === 0) return false;
+            if (!this.isAuthenticated || !Array.isArray(this.missions) || this.missions.length === 0) return false;
             const todayKey = getLocalDateKey();
             const now = new Date();
-            const nowIso = now.toISOString();
             const nowDisplay = getFormattedTimezone(now);
             let changed = false;
 
@@ -556,11 +1170,13 @@
         }
 
         getActiveMissions() {
+            if (!this.isAuthenticated) return [];
             this.resetExpiredDailyMissions(true);
             return sortActiveList(this.missions);
         }
 
         getCompletedMissions() {
+            if (!this.isAuthenticated) return [];
             this.resetExpiredDailyMissions(true);
             return this.missions
                 .filter(m => isClosedMission(m))
@@ -576,6 +1192,7 @@
         }
 
         getAllMissions() {
+            if (!this.isAuthenticated) return [];
             this.resetExpiredDailyMissions(true);
             return [...this.missions].sort((a, b) => {
                 const aDone = isClosedMission(a);
@@ -605,11 +1222,10 @@
             return this.getActiveMissions().length + 1;
         }
 
-        // Хронологическое воспроизведение отложенных оффлайн-операций поверх актуального состояния из облака
         applyOpsInOrder(remoteList, opsList) {
             const workingMap = new Map();
             (remoteList || []).forEach(r => {
-                const norm = normalizeRecord(r);
+                const norm = normalizeRecord(r, this.targetUserId);
                 workingMap.set(norm.id, norm);
                 if (norm.completed_at) {
                     this.recordCompletionLock(norm);
@@ -638,7 +1254,6 @@
                     const existing = workingMap.get(id);
                     const lock = locks[id];
 
-                    // Если задача уже закрыта (выполнена/отменена) позже даты её добавления — никогда не возвращаем в pending
                     if (lock && toTimeMs(createdAt) <= toTimeMs(lock.completed_at)) {
                         if (existing) {
                             existing.status = lock.status === 'cancelled' ? 'cancelled' : 'completed';
@@ -670,7 +1285,7 @@
                             created_display: p.created_display || getFormattedTimezone(createdAt),
                             completed_at: null,
                             completed_display: null,
-                            created_by: p.created_by || 'guest',
+                            owner_id: this.targetUserId,
                             is_daily: Boolean(p.is_daily),
                             completed_local_date: null
                         });
@@ -683,11 +1298,10 @@
                     const completedDisplay = p.completed_display || getFormattedTimezone(completedAt);
                     let target = workingMap.get(id);
 
-                    // Если локально закрыли запись, которая уже есть или создавалась из локального стора
                     if (!target) {
                         const localMatch = (this.missions || []).find(m => String(m.id) === id);
                         if (localMatch && !deletedIds.has(id)) {
-                            target = normalizeRecord(localMatch);
+                            target = normalizeRecord(localMatch, this.targetUserId);
                             workingMap.set(id, target);
                         }
                     }
@@ -713,7 +1327,6 @@
                         const restoreMs = toTimeMs(restoreIso);
                         const targetCompMs = toTimeMs(target.completed_at);
 
-                        // Применяем только если ручной restore произошёл ПОСЛЕ последнего завершения/отмены
                         if (!target.completed_at || restoreMs > targetCompMs) {
                             const active = sortActiveList(Array.from(workingMap.values()));
                             target.completed_at = null;
@@ -780,48 +1393,245 @@
             };
         }
 
-        async fetchRemoteMissions() {
-            if (window.supabaseDirectApi) {
-                return await window.supabaseDirectApi.select('missions', 'select=*&order=position.asc');
+        async fetchRemoteMissionsForScope(scopeOverride = null) {
+            const mode = scopeOverride ? scopeOverride.mode : this.scopeMode;
+            const targetId = validateSingleUserId(scopeOverride ? scopeOverride.targetUserId : this.targetUserId);
+            const isDelegated = mode === 'admin_delegated';
+
+            const execSelect = async (queryStr, sbBuilderFn) => {
+                if (window.supabaseDirectApi) {
+                    return await window.supabaseDirectApi.select('missions', queryStr);
+                }
+                if (window.supabaseClient) {
+                    const { data, error } = await sbBuilderFn();
+                    if (error) throw error;
+                    return data;
+                }
+                throw new Error('Supabase API недоступен');
+            };
+
+            const cols = isDelegated ? SAFE_SELECT_COLUMNS_ADMIN : SAFE_SELECT_COLUMNS_SELF;
+            const encodedId = encodeURIComponent(targetId);
+            const primaryQuery = isDelegated
+                ? `select=${cols}&owner_id=eq.${encodedId}&is_delegated=eq.true&order=position.asc`
+                : `select=${cols}&owner_id=eq.${encodedId}&order=position.asc`;
+
+            try {
+                const rows = await execSelect(primaryQuery, () => {
+                    let q = window.supabaseClient
+                        .from('missions')
+                        .select(cols)
+                        .eq('owner_id', targetId);
+                    if (isDelegated) {
+                        q = q.eq('is_delegated', true);
+                    }
+                    return q.order('position', { ascending: true });
+                });
+                this._missingOwnerColumnsInDb = false;
+                return (rows || []).map(r => normalizeRecord(r, targetId));
+            } catch (err) {
+                if (isMissingDailyColumnError(err) && !isMissingOwnerColumnError(err)) {
+                    this._missingDailyColumnsInDb = true;
+                    const fallbackCols = isDelegated ? 'id,title,position,status,created_at,created_display,completed_at,completed_display,owner_id,is_delegated' : 'id,title,position,status,created_at,created_display,completed_at,completed_display,owner_id';
+                    const qStr = isDelegated
+                        ? `select=${fallbackCols}&owner_id=eq.${encodedId}&is_delegated=eq.true&order=position.asc`
+                        : `select=${fallbackCols}&owner_id=eq.${encodedId}&order=position.asc`;
+                    const rows = await execSelect(qStr, () => {
+                        let q = window.supabaseClient.from('missions').select(fallbackCols).eq('owner_id', targetId);
+                        if (isDelegated) q = q.eq('is_delegated', true);
+                        return q.order('position', { ascending: true });
+                    });
+                    return (rows || []).map(r => normalizeRecord(r, targetId));
+                }
+
+                if (isMissingOwnerColumnError(err)) {
+                    this._missingOwnerColumnsInDb = true;
+                    if (isDelegated) {
+                        throw new Error('Для делегирования и просмотра поручений пользователей обновите таблицу missions в Supabase (добавьте колонки owner_id и is_delegated через "Схема таблицы Supabase SQL").');
+                    }
+                    // Совместимый fallback для личных поручений владельца (строго по created_by = user.id, без передачи created_by дальше)
+                    const legacyCols = this._missingDailyColumnsInDb ? 'id,title,position,status,created_at,created_display,completed_at,completed_display' : SAFE_SELECT_COLUMNS_LEGACY;
+                    const legacyQuery = `select=${legacyCols}&created_by=eq.${encodedId}&order=position.asc`;
+                    const rows = await execSelect(legacyQuery, () =>
+                        window.supabaseClient.from('missions').select(legacyCols).eq('created_by', targetId).order('position', { ascending: true })
+                    );
+                    return (rows || []).map(r => normalizeRecord(r, targetId));
+                }
+
+                throw err;
             }
-            if (window.supabaseClient) {
-                const { data, error } = await window.supabaseClient.from('missions').select('*').order('position', { ascending: true });
-                if (error) throw error;
-                return data;
-            }
-            throw new Error('Supabase API недоступен');
         }
 
-        async deleteRemoteMission(id) {
+        async fetchRemoteMissions() {
+            if (!this.isAuthenticated || !this.targetUserId) {
+                throw new Error('Требуется вход в аккаунт (login).');
+            }
+            return await this.fetchRemoteMissionsForScope({
+                mode: this.scopeMode,
+                targetUserId: this.targetUserId
+            });
+        }
+
+        async deleteRemoteMission(id, scopeOverride = null) {
+            const mode = scopeOverride ? scopeOverride.mode : this.scopeMode;
+            const targetId = validateSingleUserId(scopeOverride ? scopeOverride.targetUserId : this.targetUserId);
+            const isDelegated = mode === 'admin_delegated';
+            const cleanId = String(id);
+
+            if (this._missingOwnerColumnsInDb) {
+                if (isDelegated) {
+                    throw new Error('Требуется обновление схемы missions в Supabase.');
+                }
+                if (window.supabaseDirectApi) {
+                    return await window.supabaseDirectApi.delete('missions', cleanId, `created_by=eq.${encodeURIComponent(targetId)}`);
+                }
+                if (window.supabaseClient) {
+                    const { error } = await window.supabaseClient.from('missions').delete().eq('id', cleanId).eq('created_by', targetId);
+                    if (error) throw error;
+                    return true;
+                }
+                return true;
+            }
+
+            const extraFilter = isDelegated
+                ? `owner_id=eq.${encodeURIComponent(targetId)}&is_delegated=eq.true`
+                : `owner_id=eq.${encodeURIComponent(targetId)}`;
+
             if (window.supabaseDirectApi) {
-                return await window.supabaseDirectApi.delete('missions', id);
+                return await window.supabaseDirectApi.delete('missions', cleanId, extraFilter);
             }
             if (window.supabaseClient) {
-                const { error } = await window.supabaseClient.from('missions').delete().eq('id', id);
+                let q = window.supabaseClient.from('missions').delete().eq('id', cleanId).eq('owner_id', targetId);
+                if (isDelegated) q = q.eq('is_delegated', true);
+                const { error } = await q;
                 if (error) throw error;
                 return true;
             }
+            return true;
         }
 
-        async upsertRemoteMissions(rows, reqOpts = {}) {
+        async insertRemoteMissions(rows, reqOpts = {}, scopeOverride = null) {
             if (!rows || rows.length === 0) return [];
+            const mode = scopeOverride ? scopeOverride.mode : this.scopeMode;
+            const targetId = validateSingleUserId(scopeOverride ? scopeOverride.targetUserId : this.targetUserId);
+            const isDelegated = mode === 'admin_delegated';
+
             const execUpsert = async (payloadRows) => {
                 if (window.supabaseDirectApi) {
                     return await window.supabaseDirectApi.upsert('missions', payloadRows, reqOpts);
                 }
                 if (window.supabaseClient) {
-                    const { data, error } = await window.supabaseClient.from('missions').upsert(payloadRows, { onConflict: 'id' }).select();
+                    const { data, error } = await window.supabaseClient.from('missions').upsert(payloadRows, { onConflict: 'id' }).select(SAFE_SELECT_COLUMNS_SELF);
                     if (error) throw error;
                     return data;
                 }
                 return [];
             };
+
+            let currentRows = this._missingDailyColumnsInDb ? stripDailyColumns(rows) : rows;
+            if (this._missingOwnerColumnsInDb) {
+                if (isDelegated) {
+                    throw new Error('Для назначения поручений другим пользователям обновите таблицу missions в Supabase (добавьте owner_id и is_delegated).');
+                }
+                currentRows = stripOwnerColumnsForLegacySelf(currentRows, targetId);
+            }
+
             try {
-                return await execUpsert(rows);
+                return await execUpsert(currentRows);
             } catch (err) {
+                let nextRows = currentRows;
+                let handled = false;
                 if (isMissingDailyColumnError(err)) {
                     this._missingDailyColumnsInDb = true;
-                    return await execUpsert(stripDailyColumns(rows));
+                    nextRows = stripDailyColumns(nextRows);
+                    handled = true;
+                }
+                if (isMissingOwnerColumnError(err)) {
+                    this._missingOwnerColumnsInDb = true;
+                    if (isDelegated) {
+                        throw new Error('Для назначения поручений другим пользователям обновите таблицу missions в Supabase (добавьте owner_id и is_delegated).');
+                    }
+                    nextRows = stripOwnerColumnsForLegacySelf(nextRows, targetId);
+                    handled = true;
+                }
+                if (handled) {
+                    return await execUpsert(nextRows);
+                }
+                throw err;
+            }
+        }
+
+        async patchRemoteMission(id, patchData, scopeOverride = null, reqOpts = {}) {
+            const mode = scopeOverride ? scopeOverride.mode : this.scopeMode;
+            const targetId = validateSingleUserId(scopeOverride ? scopeOverride.targetUserId : this.targetUserId);
+            const isDelegated = mode === 'admin_delegated';
+            const cleanId = String(id);
+
+            const execPatch = async (payload) => {
+                const encodedId = encodeURIComponent(cleanId);
+                const encodedOwner = encodeURIComponent(targetId);
+
+                if (this._missingOwnerColumnsInDb) {
+                    if (isDelegated) {
+                        throw new Error('Для редактирования делегированных поручений обновите схему missions в Supabase.');
+                    }
+                    if (window.supabaseDirectApi) {
+                        return await window.supabaseDirectApi.updateByFilter('missions', `id=eq.${encodedId}&created_by=eq.${encodedOwner}`, payload, reqOpts);
+                    }
+                    if (window.supabaseClient) {
+                        const { data, error } = await window.supabaseClient
+                            .from('missions')
+                            .update(payload)
+                            .eq('id', cleanId)
+                            .eq('created_by', targetId)
+                            .select(SAFE_SELECT_COLUMNS_LEGACY);
+                        if (error) throw error;
+                        return data;
+                    }
+                    return [];
+                }
+
+                const filterQuery = isDelegated
+                    ? `id=eq.${encodedId}&owner_id=eq.${encodedOwner}&is_delegated=eq.true`
+                    : `id=eq.${encodedId}&owner_id=eq.${encodedOwner}`;
+
+                if (window.supabaseDirectApi) {
+                    return await window.supabaseDirectApi.updateByFilter('missions', filterQuery, payload, reqOpts);
+                }
+                if (window.supabaseClient) {
+                    let q = window.supabaseClient
+                        .from('missions')
+                        .update(payload)
+                        .eq('id', cleanId)
+                        .eq('owner_id', targetId);
+                    if (isDelegated) q = q.eq('is_delegated', true);
+                    const { data, error } = await q.select(SAFE_SELECT_COLUMNS_SELF);
+                    if (error) throw error;
+                    return data;
+                }
+                return [];
+            };
+
+            let payload = this._missingDailyColumnsInDb ? stripDailyColumns([patchData])[0] : patchData;
+            try {
+                return await execPatch(payload);
+            } catch (err) {
+                let retryPayload = payload;
+                let handled = false;
+                if (isMissingDailyColumnError(err)) {
+                    this._missingDailyColumnsInDb = true;
+                    retryPayload = stripDailyColumns([retryPayload])[0];
+                    handled = true;
+                }
+                if (isMissingOwnerColumnError(err)) {
+                    this._missingOwnerColumnsInDb = true;
+                    if (isDelegated) {
+                        throw new Error('Для работы с поручениями пользователей обновите схему missions в Supabase.');
+                    }
+                    handled = true;
+                }
+                if (handled) {
+                    return await execPatch(retryPayload);
                 }
                 throw err;
             }
@@ -829,29 +1639,55 @@
 
         flushPendingWithKeepalive() {
             try {
+                if (!this.isAuthenticated || !this.actorUser || !this.targetUserId) return;
                 if (!this.pendingOps || this.pendingOps.length === 0) return;
                 if (!window.supabaseDirectApi) return;
                 const touchedIds = new Set();
+                const addIds = new Set();
                 this.pendingOps.forEach(op => {
-                    if (op && op.payload && op.payload.id) touchedIds.add(String(op.payload.id));
+                    if (op && op.payload && op.payload.id) {
+                        touchedIds.add(String(op.payload.id));
+                        if (op.type === 'add') addIds.add(String(op.payload.id));
+                    }
                     if (op && op.payload && Array.isArray(op.payload.orderedIds)) {
                         op.payload.orderedIds.forEach(id => touchedIds.add(String(id)));
                     }
                 });
-                let rows = this.missions.filter(m => touchedIds.has(String(m.id))).map(toDbRow);
-                if (this._missingDailyColumnsInDb) {
-                    rows = stripDailyColumns(rows);
-                }
-                if (rows.length > 0) {
-                    window.supabaseDirectApi.upsert('missions', rows, { keepalive: true }).catch(() => {});
+
+                const isDelegated = this.scopeMode === 'admin_delegated';
+                const newRows = [];
+                this.missions.forEach(m => {
+                    const idStr = String(m.id);
+                    if (!touchedIds.has(idStr)) return;
+                    if (addIds.has(idStr)) {
+                        let row = toInsertDbRow(m, this.targetUserId, this.actorUser.id, isDelegated);
+                        if (this._missingDailyColumnsInDb) row = stripDailyColumns([row])[0];
+                        if (this._missingOwnerColumnsInDb && !isDelegated) row = stripOwnerColumnsForLegacySelf([row], this.targetUserId)[0];
+                        newRows.push(row);
+                    } else {
+                        let patch = toMutablePatchRow(m);
+                        if (this._missingDailyColumnsInDb) patch = stripDailyColumns([patch])[0];
+                        this.patchRemoteMission(idStr, patch, null, { keepalive: true }).catch(() => {});
+                    }
+                });
+
+                if (newRows.length > 0 && !(this._missingOwnerColumnsInDb && isDelegated)) {
+                    window.supabaseDirectApi.upsert('missions', newRows, { keepalive: true }).catch(() => {});
                 }
             } catch (e) {}
         }
 
-        // =========================================================================
-        // СЕРИАЛИЗОВАННАЯ ДВУСТОРОННЯЯ СИНХРОНИЗАЦИЯ (Cloud-Authoritative + Monotonic Lock)
-        // =========================================================================
         async trySyncSupabase(throwOnError = false) {
+            if (!this.isAuthenticated || !this.actorUser || !this.targetUserId) {
+                this.syncStatus = 'auth_required';
+                this.lastError = null;
+                this.notify();
+                if (throwOnError) {
+                    throw new Error('Требуется вход в аккаунт (команда login). Поручения доступны только авторизованному пользователю.');
+                }
+                return false;
+            }
+
             if (typeof navigator !== 'undefined' && navigator.onLine === false) {
                 this.syncStatus = 'offline';
                 this.lastError = null;
@@ -872,7 +1708,7 @@
                     const needAgain = this._syncRequestedAgain;
                     this._syncRequestedAgain = false;
                     this._activeSyncPromise = null;
-                    if (needAgain && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+                    if (needAgain && this.isAuthenticated && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
                         setTimeout(() => {
                             this.trySyncSupabase(false).catch(() => {});
                         }, 30);
@@ -883,6 +1719,12 @@
         }
 
         async _executeSyncCycle(throwOnError = false) {
+            const syncScopeMode = this.scopeMode;
+            const syncTargetId = this.targetUserId;
+            const syncActorId = this.actorUser ? this.actorUser.id : null;
+            if (!syncTargetId || !syncActorId) return false;
+
+            const isDelegated = syncScopeMode === 'admin_delegated';
             this.isSyncingWithSupabase = true;
             this.syncStatus = 'syncing';
             this.notify();
@@ -890,10 +1732,18 @@
             try {
                 const opsSnapshot = [...this.pendingOps].sort((a, b) => (a.ts - b.ts) || ((a.seq || 0) - (b.seq || 0)));
 
-                // 1. Загружаем актуальное состояние из Supabase
-                const rawRemoteRecords = await this.fetchRemoteMissions();
+                const rawRemoteRecords = await this.fetchRemoteMissionsForScope({
+                    mode: syncScopeMode,
+                    targetUserId: syncTargetId
+                });
                 if (!Array.isArray(rawRemoteRecords)) {
                     throw new Error('Supabase вернул пустой или некорректный ответ');
+                }
+
+                // Если пользователь переключил целевого пользователя во время сетевого запроса — не перезаписываем новый экран старыми данными
+                if (this.scopeMode !== syncScopeMode || this.targetUserId !== syncTargetId) {
+                    this.isSyncingWithSupabase = false;
+                    return false;
                 }
 
                 const localById = new Map();
@@ -912,14 +1762,13 @@
 
                 const remoteById = new Map();
                 remoteRecords.forEach(r => {
-                    if (r && r.id) remoteById.set(String(r.id), normalizeRecord(r));
+                    if (r && r.id) remoteById.set(String(r.id), normalizeRecord(r, syncTargetId));
                 });
 
                 if (opsSnapshot.length === 0) {
-                    const normalizedRemote = remoteRecords.map(normalizeRecord);
+                    const normalizedRemote = remoteRecords.map(r => normalizeRecord(r, syncTargetId));
                     this.syncLocksFromList(normalizedRemote);
 
-                    // Очищаем замки для записей, которые были окончательно удалены с другого устройства
                     const currentLocks = this.loadCompletionLocks();
                     let locksTrimmed = false;
                     Object.keys(currentLocks).forEach(lockId => {
@@ -930,12 +1779,15 @@
                     });
                     if (locksTrimmed) this.saveCompletionLocks(currentLocks);
 
-                    // Если удалённая база содержит задачу в pending, но created_at <= completed_at известного замка — лечим её в БД!
                     const { list: safeList, healedIds } = this.enforceCompletionWatermark(normalizedRemote, currentLocks);
                     if (healedIds.size > 0) {
-                        const healRows = safeList.filter(m => healedIds.has(m.id)).map(toDbRow);
-                        if (healRows.length > 0) {
-                            await this.upsertRemoteMissions(healRows);
+                        for (const item of safeList) {
+                            if (healedIds.has(item.id)) {
+                                await this.patchRemoteMission(item.id, toMutablePatchRow(item), {
+                                    mode: syncScopeMode,
+                                    targetUserId: syncTargetId
+                                });
+                            }
                         }
                     }
 
@@ -954,13 +1806,13 @@
 
                     for (const delId of deletedIds) {
                         if (remoteIdSet.has(String(delId))) {
-                            await this.deleteRemoteMission(delId);
+                            await this.deleteRemoteMission(delId, {
+                                mode: syncScopeMode,
+                                targetUserId: syncTargetId
+                            });
                         }
                     }
 
-                    // Отправляем в БД ТОЛЬКО изменённые текущей очередью или исправленные замком строки
-                    // Дополнительно защищаем уже выполненные в облаке строки: если в облаке запись уже выполнена
-                    // и created_at <= completed_at без явного более позднего restore, никогда не откатываем её в pending!
                     const explicitRestoreTimeById = new Map();
                     opsSnapshot.forEach(op => {
                         if (op && op.type === 'restore' && op.payload && op.payload.id) {
@@ -986,12 +1838,29 @@
                         }
                     });
 
-                    const changedRows = mergedList
-                        .filter(m => dirtyIds.has(m.id) || rowDiffersFromDb(m, remoteById.get(m.id)))
-                        .map(toDbRow);
+                    const newRowsToInsert = [];
+                    const existingToPatch = [];
 
-                    if (changedRows.length > 0) {
-                        await this.upsertRemoteMissions(changedRows, { keepalive: true });
+                    mergedList.forEach(m => {
+                        const rem = remoteById.get(m.id);
+                        if (!rem) {
+                            newRowsToInsert.push(toInsertDbRow(m, syncTargetId, syncActorId, isDelegated));
+                        } else if (dirtyIds.has(m.id) || rowDiffersFromDb(m, rem)) {
+                            existingToPatch.push({ id: m.id, patch: toMutablePatchRow(m) });
+                        }
+                    });
+
+                    if (newRowsToInsert.length > 0) {
+                        await this.insertRemoteMissions(newRowsToInsert, { keepalive: true }, {
+                            mode: syncScopeMode,
+                            targetUserId: syncTargetId
+                        });
+                    }
+                    for (const entry of existingToPatch) {
+                        await this.patchRemoteMission(entry.id, entry.patch, {
+                            mode: syncScopeMode,
+                            targetUserId: syncTargetId
+                        }, { keepalive: true });
                     }
 
                     const flushedIds = new Set(opsSnapshot.map(o => o.opId));
@@ -1011,7 +1880,8 @@
                 this.syncStatus = this.pendingOps.length > 0 ? 'local' : 'synced';
                 this.lastError = null;
                 this.lastSyncTime = new Date().toLocaleTimeString('ru-RU');
-                localStorage.setItem(LAST_SYNC_KEY, this.lastSyncTime);
+                const keys = this.getScopedKeys();
+                if (keys) localStorage.setItem(keys.lastSyncKey, this.lastSyncTime);
                 this.isSyncingWithSupabase = false;
                 this.notify();
 
@@ -1037,7 +1907,14 @@
             }
         }
 
-        async addMission(title, createdBy = 'guest', placement = 'end', isDaily = false) {
+        async addMission(title, _ignoredActor = null, placement = 'end', isDaily = false) {
+            if (!this.isAuthenticated || !this.actorUser || !this.targetUserId) {
+                throw new Error('Требуется авторизация (команда login) для создания поручений.');
+            }
+            if (this.scopeMode === 'admin_delegated' && !this.isAdmin) {
+                throw new Error('Недостаточно прав для создания поручения другому пользователю.');
+            }
+
             const cleanTitle = (title || '').trim();
             if (!cleanTitle) throw new Error('Текст поручения не может быть пустым');
 
@@ -1060,7 +1937,7 @@
                 created_display: getFormattedTimezone(now),
                 completed_at: null,
                 completed_display: null,
-                created_by: createdBy || 'guest',
+                owner_id: this.targetUserId,
                 is_daily: dailyFlag,
                 completed_local_date: null
             };
@@ -1081,7 +1958,7 @@
                 placement: normalizedPlacement,
                 created_at: newMission.created_at,
                 created_display: newMission.created_display,
-                created_by: newMission.created_by,
+                owner_id: this.targetUserId,
                 is_daily: dailyFlag
             });
 
@@ -1095,11 +1972,13 @@
         }
 
         async completeMission(id) {
+            if (!this.isAuthenticated || !this.targetUserId) {
+                throw new Error('Требуется вход в аккаунт (login).');
+            }
             const mission = this.missions.find(m => String(m.id) === String(id));
             if (!mission) throw new Error('Поручение с таким ID не найдено');
 
             const createdMs = toTimeMs(mission.created_at);
-            // Гарантируем строгую монотонность (completed_at >= created_at) даже при небольшом рассинхроне часов устройств
             const completedMs = Math.max(Date.now(), createdMs > 0 ? createdMs + 1000 : Date.now());
             const completedDate = new Date(completedMs);
             mission.completed_at = completedDate.toISOString();
@@ -1128,6 +2007,9 @@
         }
 
         async cancelMission(id) {
+            if (!this.isAuthenticated || !this.targetUserId) {
+                throw new Error('Требуется вход в аккаунт (login).');
+            }
             const mission = this.missions.find(m => String(m.id) === String(id));
             if (!mission) throw new Error('Поручение с таким ID не найдено');
 
@@ -1160,6 +2042,9 @@
         }
 
         async restoreMission(id) {
+            if (!this.isAuthenticated || !this.targetUserId) {
+                throw new Error('Требуется вход в аккаунт (login).');
+            }
             const mission = this.missions.find(m => String(m.id) === String(id));
             if (!mission) throw new Error('Поручение не найдено');
 
@@ -1173,8 +2058,6 @@
             mission.completed_display = null;
             mission.completed_local_date = null;
             mission.status = 'pending';
-            // Обновляем дату добавления на момент явного ручного возврата (> старого completed_at),
-            // чтобы второе устройство с более старым created_at понимало, что это явный новый возврат.
             mission.created_at = nowIso;
             mission.created_display = getFormattedTimezone(restoreDate);
             mission.position = active.length > 0 ? Math.max(...active.map(m => Number(m.position) || 0)) + 1 : 1;
@@ -1199,6 +2082,9 @@
         }
 
         async deleteMission(id) {
+            if (!this.isAuthenticated || !this.targetUserId) {
+                throw new Error('Требуется вход в аккаунт (login).');
+            }
             const index = this.missions.findIndex(m => String(m.id) === String(id));
             if (index === -1) return false;
 
@@ -1229,6 +2115,9 @@
         }
 
         async reorderActiveMissions(orderedIds) {
+            if (!this.isAuthenticated || !this.targetUserId) {
+                throw new Error('Требуется вход в аккаунт (login).');
+            }
             if (!Array.isArray(orderedIds)) return;
 
             const cleanIds = orderedIds.map(String);

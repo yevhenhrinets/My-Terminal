@@ -23,6 +23,8 @@
     let activeHouseRecord = null;
     let activeEffectiveCfg = null;
     let activeDragSession = null;
+    let activeRoomDragSession = null;
+    let roomAutoScrollRaf = 0;
     let panSession = null;
     let touchEmptySession = null;
     let selectedItem = null;
@@ -278,6 +280,38 @@
             room.quadrantLayout = nextQl;
         }
 
+        if (Array.isArray(savedMap.__flexibleRooms) && savedMap.__flexibleRooms.length > 0) {
+            const curList = Array.isArray(room.flexibleRooms) ? room.flexibleRooms : [];
+            const curIds = new Set(curList.map(r => String(r.id || '')));
+            const savedIds = new Set(savedMap.__flexibleRooms.map(r => String(r.id || '')));
+            const sameRoomSet = curList.length === 0 || (curIds.size === savedIds.size && [...curIds].every(id => savedIds.has(id)));
+            if (sameRoomSet) {
+                const colsFallback = Math.max(2, room.colsPerSide || 2);
+                const nextFlex = savedMap.__flexibleRooms.map((r, i) => ({
+                    id: r.id || `room_${i + 1}`,
+                    name: r.name || `Комната ${i + 1}`,
+                    slotIndex: Number.isInteger(r.slotIndex) ? r.slotIndex : i,
+                    col: Number.isInteger(r.col) ? r.col : (i % colsFallback) * 8,
+                    row: Number.isInteger(r.row) ? r.row : Math.floor(i / colsFallback) * 8,
+                    w: Math.max(2, Number(r.w) || 8),
+                    h: Math.max(2, Number(r.h) || 8),
+                    ...(r.tagIcon ? { tagIcon: r.tagIcon } : {})
+                }));
+                if (JSON.stringify(nextFlex) !== JSON.stringify(room.flexibleRooms)) {
+                    changed = true;
+                }
+                room.flexibleRooms = nextFlex;
+                room.quadrants = true;
+                const maxCol = Math.max(8, ...nextFlex.map(r => r.col + r.w));
+                const maxRow = Math.max(8, ...nextFlex.map(r => r.row + r.h));
+                const hasNonLegacy = nextFlex.some(r => r.w !== 8 || r.h !== 8 || r.col % 8 !== 0 || r.row % 8 !== 0);
+                room.gridW = hasNonLegacy ? maxCol : Math.max(16, maxCol);
+                room.gridH = hasNonLegacy ? maxRow : Math.max(16, maxRow);
+                room.colsPerSide = Math.max(2, Math.ceil(room.gridW / 8));
+                room.rowsPerSide = Math.max(2, Math.ceil(room.gridH / 8));
+            }
+        }
+
         // Сначала выставляем стили, размеры, rot и hidden у каждого элемента, чтобы размеры w/h при проверке коллизий были актуальными
         for (const item of room.items) {
             const candidate = savedMap[item.id];
@@ -411,6 +445,18 @@
             if (item.queueId !== undefined) entry.queueId = Number(item.queueId) || 0;
             payload[item.id] = entry;
         });
+        if (room && Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0) {
+            payload.__flexibleRooms = room.flexibleRooms.map(r => ({
+                id: r.id,
+                name: r.name,
+                slotIndex: r.slotIndex,
+                col: r.col,
+                row: r.row,
+                w: r.w,
+                h: r.h,
+                ...(r.tagIcon ? { tagIcon: r.tagIcon } : {})
+            }));
+        }
         if (room && room.quadrantLayout && !room.dynamicRooms) {
             payload.__quadrantLayout = resolveQuadrantLayout(room.quadrantLayout);
         }
@@ -1175,7 +1221,7 @@
                     ? `<span class="house-quad-tag" style="left: 8px; bottom: 8px;">🚪 ${escapeHtml(roomObj.name)} (8×8)</span>`
                     : '';
 
-                html += `<div class="house-dyn-quad" style="left:${leftPct}%;top:${topPct}%;width:${cellW.toFixed(4)}%;height:${cellH.toFixed(4)}%;${borderR}${borderB}">
+                html += `<div class="house-dyn-quad" data-room-id="${roomObj ? escapeHtml(roomObj.id || '') : ''}" style="left:${leftPct}%;top:${topPct}%;width:${cellW.toFixed(4)}%;height:${cellH.toFixed(4)}%;${borderR}${borderB}">
                     ${doorsHtml}
                     ${tagHtml}
                 </div>`;
@@ -1545,7 +1591,7 @@
                 doorsHtml += `<div class="house-quad-door-v" title="Проход ${meta[atSlot.bl].title} ↔ ${meta[atSlot.br].title}"></div>`;
             }
             return `
-            <div class="house-quad quad-${qKey} quad-slot-${s.slot}">
+            <div class="house-quad quad-${qKey} quad-slot-${s.slot}" data-room-id="${qKey}">
                 ${doorsHtml}
                 <span class="house-quad-tag" style="${s.tagStyle}">${meta[qKey].tag}</span>
             </div>`;
@@ -1586,7 +1632,7 @@
         const syncUser = activeHouseUser;
         if (!syncUser || syncUser.isGuest || !syncUser.id || syncUser.id === 'guest') return;
         if (!window.HouseLayoutSync || roomsState.length === 0) return;
-        if (activeDragSession || panSession) return;
+        if (activeDragSession || activeRoomDragSession || panSession) return;
         try {
             if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
             await window.HouseLayoutSync.flushPendingHouseLayouts();
@@ -1605,6 +1651,7 @@
                 : {};
             if (!activeHouseUser || activeHouseUser.id !== syncUser.id || roomsState.length === 0) return;
 
+            let anyVisualChanged = false;
             for (const room of roomsState) {
                 if (pending && pending[room.id]) continue;
 
@@ -1644,11 +1691,8 @@
                     const changed = applyLayoutMap(room, chosenLayout);
                     const savedPayload = saveRoomLayoutLocalOnly(room, chosenTs || Date.now());
                     if (changed) {
-                        if (room.flexibleRooms && room.boardEl) {
-                            renderFlexibleRoomsOverlay(room.boardEl, room.flexibleRooms, room.gridW, room.gridH);
-                        } else if (room.quadrants && room.boardEl && !room.dynamicRooms) {
-                            ensureQuadrantsOverlay(room.boardEl, null, room.quadrantLayout, true);
-                        }
+                        anyVisualChanged = true;
+                        refreshRoomOverlayAndLabel(room);
                         room.items.forEach(item => applyItemGeometry(item));
                         if (selectedItem && selectedItem.hidden) {
                             clearSelectedItem();
@@ -1656,11 +1700,21 @@
                     }
                     if (migratedFromLegacy && savedPayload) {
                         window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, savedPayload, syncUser, chosenTs || Date.now());
+                    } else if (savedPayload && Array.isArray(chosenLayout.__flexibleRooms) && Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > chosenLayout.__flexibleRooms.length) {
+                        const healTs = Date.now();
+                        const repairedPayload = saveRoomLayoutLocalOnly(room, healTs);
+                        if (repairedPayload) {
+                            window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, repairedPayload, syncUser, healTs);
+                        }
                     }
                 } else if (hasLocalSaved && localTs > chosenTs && window.HouseLayoutSync) {
                     const localPayload = getCurrentLayoutPayload(room);
                     window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, localPayload, syncUser, localTs);
                 }
+            }
+            if (anyVisualChanged) {
+                layoutAllBoards(true);
+                updateHouseTopNav(syncUser, activeEffectiveCfg || window.HOUSE_CONFIG || {}, activeHouseRecord, roomsState[0]);
             }
         } catch (e) {
             console.warn('syncAllRoomsWithDatabase error:', e);
@@ -1728,7 +1782,15 @@
 
     function drawStaticFloorCanvas(room) {
         if (!room || !room.boardEl) return;
-        const drawKey = `${room.gridW}x${room.gridH}x${tilePx}`;
+        const isLightTheme = document.documentElement.getAttribute('data-theme') === 'light' ||
+            (document.body && document.body.classList.contains('theme-light'));
+        const flexOrDynRects = Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0
+            ? room.flexibleRooms
+            : (Array.isArray(room.dynamicRooms) && room.dynamicRooms.length > 0 ? getEditableRoomsList(room) : null);
+        const rectsSig = flexOrDynRects
+            ? flexOrDynRects.map(r => `${r.col},${r.row},${r.w}x${r.h}`).join(';')
+            : '';
+        const drawKey = `${room.gridW}x${room.gridH}x${tilePx}|${isLightTheme ? 'L' : 'D'}|${rectsSig}`;
         if (room.boardEl._floorDrawnKey === drawKey) return;
 
         const widthCss = room.gridW * tilePx;
@@ -1752,14 +1814,29 @@
         if (!ctx) return;
 
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.fillStyle = '#526071';
+        const voidBg = isLightTheme ? '#e2e8f0' : '#0f172a';
+        const voidGrid = isLightTheme ? 'rgba(148, 163, 184, 0.45)' : 'rgba(51, 65, 85, 0.52)';
+        ctx.fillStyle = flexOrDynRects ? voidBg : '#526071';
         ctx.fillRect(0, 0, widthCss, heightCss);
+
+        const isCellCovered = (c, r) => {
+            if (!flexOrDynRects) return true;
+            return flexOrDynRects.some(rr => c >= rr.col && c < rr.col + rr.w && r >= rr.row && r < rr.row + rr.h);
+        };
 
         const tileCanvas = getFloorTilePatternCanvas();
         if (tileCanvas) {
             for (let r = 0; r < room.gridH; r++) {
                 for (let c = 0; c < room.gridW; c++) {
-                    ctx.drawImage(tileCanvas, c * tilePx, r * tilePx, tilePx, tilePx);
+                    const x = c * tilePx;
+                    const y = r * tilePx;
+                    if (isCellCovered(c, r)) {
+                        ctx.drawImage(tileCanvas, x, y, tilePx, tilePx);
+                    } else {
+                        ctx.strokeStyle = voidGrid;
+                        ctx.lineWidth = 1;
+                        ctx.strokeRect(x + 0.5, y + 0.5, tilePx - 1, tilePx - 1);
+                    }
                 }
             }
         }
@@ -1820,7 +1897,7 @@
     }
 
     function layoutAllBoards(force = false) {
-        if ((activeDragSession && activeDragSession.isDragging) || panSession) return;
+        if ((activeDragSession && activeDragSession.isDragging) || (activeRoomDragSession && activeRoomDragSession.isDragging) || panSession) return;
 
         const viewport = document.getElementById('house-viewport');
         if (!viewport || roomsState.length === 0) return;
@@ -2399,6 +2476,631 @@
         activeDragSession = session;
     }
 
+    function getEditableRoomsList(room) {
+        if (!room) return [];
+        if (Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0) {
+            return room.flexibleRooms.map((r, i) => ({
+                id: String(r.id || `room_${i + 1}`),
+                name: String(r.name || `Комната ${i + 1}`),
+                slotIndex: Number.isInteger(r.slotIndex) ? r.slotIndex : i,
+                col: Number(r.col) || 0,
+                row: Number(r.row) || 0,
+                w: Math.max(2, Number(r.w) || 8),
+                h: Math.max(2, Number(r.h) || 8),
+                ...(r.tagIcon ? { tagIcon: r.tagIcon } : {})
+            }));
+        }
+        if (Array.isArray(room.dynamicRooms) && room.dynamicRooms.length > 0) {
+            const cols = Math.max(2, room.colsPerSide || Math.ceil(Math.sqrt(room.dynamicRooms.length)));
+            return room.dynamicRooms.map((r, i) => {
+                const slot = Number.isInteger(r.slotIndex) ? r.slotIndex : i;
+                const w = Math.max(2, Number(r.w) || 8);
+                const h = Math.max(2, Number(r.h) || 8);
+                const col = Number.isInteger(r.col) ? r.col : (slot % cols) * 8;
+                const row = Number.isInteger(r.row) ? r.row : Math.floor(slot / cols) * 8;
+                return {
+                    id: String(r.id || `room_${i + 1}`),
+                    name: String(r.name || `Комната ${i + 1}`),
+                    slotIndex: slot,
+                    col,
+                    row,
+                    w,
+                    h,
+                    ...(r.tagIcon ? { tagIcon: r.tagIcon } : {})
+                };
+            });
+        }
+        if (room.quadrants) {
+            const ql = resolveQuadrantLayout(room.quadrantLayout);
+            const labels = { kitchen: 'Кухня', hall: 'Зал', room: 'Комната', corridor: 'Коридор' };
+            const icons = { kitchen: '🍳', hall: '🛋️', room: '🛏️', corridor: '🚶' };
+            return ['kitchen', 'hall', 'room', 'corridor'].map(key => {
+                const coords = ql[key] || [0, 0];
+                return {
+                    id: key,
+                    name: labels[key],
+                    slotIndex: coords[1] * 2 + coords[0],
+                    col: coords[0] * 8,
+                    row: coords[1] * 8,
+                    w: 8,
+                    h: 8,
+                    tagIcon: icons[key]
+                };
+            });
+        }
+        return [];
+    }
+
+    function updateRoomSectionLabel(room) {
+        if (!room || !room.boardEl) return;
+        const sec = room.boardEl.closest('.room-section');
+        const labelEl = sec ? sec.querySelector('.room-label') : null;
+        if (!labelEl) return;
+        const hRec = activeHouseRecord;
+        const hName = (hRec && hRec.name) ? hRec.name : 'Дом';
+        const icon = (hRec && hRec.number === 2) ? '🏡' : ((hRec && hRec.number === 3) ? '🏘️' : '🏠');
+        if (Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0) {
+            labelEl.textContent = `${icon} ${hName} — ${room.gridW}×${room.gridH} (${room.flexibleRooms.length} комн.)`;
+        } else {
+            labelEl.textContent = `${icon} ${hName} — Единый квадрат ${room.gridW}×${room.gridH} (4 × 8×8)`;
+        }
+    }
+
+    function refreshRoomOverlayAndLabel(room) {
+        if (!room || !room.boardEl) return;
+        if (Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0) {
+            renderFlexibleRoomsOverlay(room.boardEl, room.flexibleRooms, room.gridW, room.gridH);
+        } else if (room.dynamicRooms && room.dynamicRooms.length > 0) {
+            renderDynamicRoomsOverlay(room.boardEl, room.dynamicRooms, room.colsPerSide || 2, room.rowsPerSide || 2);
+        } else if (room.quadrants) {
+            renderFlexibleRoomsOverlay && room.flexibleRooms
+                ? renderFlexibleRoomsOverlay(room.boardEl, room.flexibleRooms, room.gridW, room.gridH)
+                : ensureQuadrantsOverlay(room.boardEl, null, room.quadrantLayout, true);
+        }
+        room.boardEl._floorDrawnKey = '';
+        updateRoomSectionLabel(room);
+    }
+
+    function ensureRoomDragPlaceholder(boardEl) {
+        if (!boardEl) return null;
+        let el = boardEl.querySelector('.room-drag-placeholder');
+        if (!el) {
+            el = document.createElement('div');
+            el.className = 'room-drag-placeholder';
+            el.setAttribute('aria-hidden', 'true');
+            el.innerHTML = '<span class="room-drag-placeholder-badge"></span>';
+            boardEl.appendChild(el);
+        }
+        return el;
+    }
+
+    function findRoomElementInBoard(boardEl, roomId) {
+        if (!boardEl || !roomId) return null;
+        const all = boardEl.querySelectorAll('.house-flex-room[data-room-id], .house-quad[data-room-id], .house-dyn-quad[data-room-id]');
+        for (const el of all) {
+            if (el.getAttribute('data-room-id') === String(roomId)) return el;
+        }
+        return null;
+    }
+
+    function findRoomAtClientPoint(clientX, clientY) {
+        for (const room of roomsState) {
+            if (!room || !room.boardEl) continue;
+            const rect = room.boardEl.getBoundingClientRect();
+            if (clientX < rect.left - 4 || clientX > rect.right + 4 || clientY < rect.top - 4 || clientY > rect.bottom + 4) {
+                continue;
+            }
+            const gx = (clientX - rect.left) / tilePx;
+            const gy = (clientY - rect.top) / tilePx;
+            const allRooms = getEditableRoomsList(room);
+            const targetRoom = allRooms.find(r => gx >= r.col && gx < r.col + r.w && gy >= r.row && gy < r.row + r.h);
+            if (targetRoom) {
+                return { room, targetRoom, allRooms, boardRect: rect };
+            }
+        }
+        return null;
+    }
+
+    function canEditRoomsInHouse() {
+        if (!activeHouseUser || activeHouseUser.isGuest || !activeHouseUser.id || activeHouseUser.id === 'guest') {
+            return { ok: false, reason: '🔒 Авторизуйтесь, чтобы перемещать комнаты.' };
+        }
+        if (activeHouseRecord && (activeHouseRecord.isReady || activeHouseRecord.ready || activeHouseRecord.locked)) {
+            return { ok: false, reason: `🔒 Дом "${activeHouseRecord.name || ''}" уже готов — перемещать комнаты нельзя.` };
+        }
+        const isBuiltin = !activeHouseRecord || Boolean(activeHouseRecord.builtin);
+        const isAdmin = typeof window.isAdminUser === 'function' ? window.isAdminUser(activeHouseUser) : false;
+        if (isBuiltin && !isAdmin) {
+            return { ok: false, reason: '🔒 Перемещение комнат системного дома доступно только администраторам.' };
+        }
+        return { ok: true, reason: '' };
+    }
+
+    function roomRectsOverlap(a, b) {
+        return a.col < b.col + b.w &&
+               a.col + a.w > b.col &&
+               a.row < b.row + b.h &&
+               a.row + a.h > b.row;
+    }
+
+    function roomOverlapArea(a, b) {
+        const ox = Math.max(0, Math.min(a.col + a.w, b.col + b.w) - Math.max(a.col, b.col));
+        const oy = Math.max(0, Math.min(a.row + a.h, b.row + b.h) - Math.max(a.row, b.row));
+        return ox * oy;
+    }
+
+    function computeRoomDropPlan(room, allRooms, draggedRoom, targetCol, targetRow) {
+        if (targetCol === draggedRoom.col && targetRow === draggedRoom.row) {
+            return {
+                ok: true,
+                type: 'noop',
+                aCol: draggedRoom.col,
+                aRow: draggedRoom.row,
+                displacedId: null,
+                nextRooms: allRooms.map(r => ({ ...r }))
+            };
+        }
+
+        const candA = { col: targetCol, row: targetRow, w: draggedRoom.w, h: draggedRoom.h };
+        const others = allRooms.filter(r => r.id !== draggedRoom.id);
+        const overlapping = others
+            .map(r => ({ r, area: roomOverlapArea(candA, r) }))
+            .filter(entry => entry.area > 0)
+            .sort((x, y) => y.area - x.area);
+
+        // 1. Свободное место (внутри сетки или за её пределами — дом может стать непрямоугольным)
+        if (overlapping.length === 0) {
+            return {
+                ok: true,
+                type: 'move',
+                aCol: targetCol,
+                aRow: targetRow,
+                displacedId: null,
+                nextRooms: allRooms.map(r => r.id === draggedRoom.id ? { ...r, col: targetCol, row: targetRow } : { ...r })
+            };
+        }
+
+        // 2. Пытаемся обменять местами с основной перекрытой комнатой B (умный обмен даже при разных размерах)
+        const targetB = overlapping[0].r;
+        const staticOthers = others.filter(r => r.id !== targetB.id);
+
+        const aAnchors = [
+            [targetB.col, targetB.row],
+            [targetB.col + targetB.w - draggedRoom.w, targetB.row],
+            [targetB.col, targetB.row + targetB.h - draggedRoom.h],
+            [targetB.col + targetB.w - draggedRoom.w, targetB.row + targetB.h - draggedRoom.h]
+        ];
+        const bAnchors = [
+            [draggedRoom.col, draggedRoom.row],
+            [draggedRoom.col + draggedRoom.w - targetB.w, draggedRoom.row],
+            [draggedRoom.col, draggedRoom.row + draggedRoom.h - targetB.h],
+            [draggedRoom.col + draggedRoom.w - targetB.w, draggedRoom.row + draggedRoom.h - targetB.h]
+        ];
+
+        // Если размеры отличаются, добавляем небольшие сдвиги (±1..3) на случай плотной компоновки
+        const sameDims = draggedRoom.w === targetB.w && draggedRoom.h === targetB.h;
+        if (!sameDims) {
+            const deltas = [-2, -1, 1, 2];
+            deltas.forEach(d => {
+                aAnchors.push([targetB.col + d, targetB.row], [targetB.col, targetB.row + d]);
+                bAnchors.push([draggedRoom.col + d, draggedRoom.row], [draggedRoom.col, draggedRoom.row + d]);
+            });
+        }
+
+        const targetBCenter = { x: targetB.col + targetB.w / 2, y: targetB.row + targetB.h / 2 };
+        const origACenter = { x: draggedRoom.col + draggedRoom.w / 2, y: draggedRoom.row + draggedRoom.h / 2 };
+
+        let bestSwap = null;
+        let bestScore = Infinity;
+
+        for (let ai = 0; ai < aAnchors.length; ai++) {
+            const [ac, ar] = aAnchors[ai];
+            const rectA = { col: ac, row: ar, w: draggedRoom.w, h: draggedRoom.h };
+            if (staticOthers.some(o => roomRectsOverlap(rectA, o))) continue;
+
+            for (let bi = 0; bi < bAnchors.length; bi++) {
+                const [bc, br] = bAnchors[bi];
+                const rectB = { col: bc, row: br, w: targetB.w, h: targetB.h };
+                if (roomRectsOverlap(rectA, rectB)) continue;
+                if (staticOthers.some(o => roomRectsOverlap(rectB, o))) continue;
+
+                const aCenter = { x: ac + draggedRoom.w / 2, y: ar + draggedRoom.h / 2 };
+                const bCenter = { x: bc + targetB.w / 2, y: br + targetB.h / 2 };
+                const distPenalty = Math.hypot(aCenter.x - targetBCenter.x, aCenter.y - targetBCenter.y) +
+                                    Math.hypot(bCenter.x - origACenter.x, bCenter.y - origACenter.y);
+                const exactBonus = (ai === 0 && bi === 0) ? -0.5 : 0;
+                const negPenalty = (ac < 0 ? 4 : 0) + (ar < 0 ? 4 : 0) + (bc < 0 ? 4 : 0) + (br < 0 ? 4 : 0);
+                const score = distPenalty + negPenalty + exactBonus;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestSwap = { aCol: ac, aRow: ar, bCol: bc, bRow: br };
+                }
+            }
+        }
+
+        if (bestSwap) {
+            return {
+                ok: true,
+                type: 'swap',
+                targetRoom: targetB,
+                aCol: bestSwap.aCol,
+                aRow: bestSwap.aRow,
+                bCol: bestSwap.bCol,
+                bRow: bestSwap.bRow,
+                displacedId: targetB.id,
+                nextRooms: allRooms.map(r => {
+                    if (r.id === draggedRoom.id) return { ...r, col: bestSwap.aCol, row: bestSwap.aRow };
+                    if (r.id === targetB.id) return { ...r, col: bestSwap.bCol, row: bestSwap.bRow };
+                    return { ...r };
+                })
+            };
+        }
+
+        return {
+            ok: false,
+            type: 'blocked',
+            aCol: targetCol,
+            aRow: targetRow,
+            displacedId: null,
+            nextRooms: null
+        };
+    }
+
+    function assignRoomItemsSnapshot(room, allRooms) {
+        const map = new Map();
+        allRooms.forEach(r => map.set(r.id, []));
+        (room.items || []).forEach(it => {
+            const cx = (Number(it.col) || 0) + (Number(it.w) || 1) * 0.5;
+            const cy = (Number(it.row) || 0) + (Number(it.h) || 1) * 0.5;
+            let owner = allRooms.find(r => cx >= r.col && cy >= r.row && cx < r.col + r.w && cy < r.row + r.h);
+            if (!owner) {
+                owner = allRooms.find(r => it.col >= r.col && it.row >= r.row && it.col < r.col + r.w && it.row < r.row + r.h);
+            }
+            if (owner && map.has(owner.id)) {
+                map.get(owner.id).push(it);
+            }
+        });
+        return map;
+    }
+
+    function clearDisplacedRoomPreview(s) {
+        if (!s || !s.displacedRoomId) return;
+        const prevEl = findRoomElementInBoard(s.room.boardEl, s.displacedRoomId);
+        if (prevEl) {
+            prevEl.classList.remove('is-room-displaced');
+            prevEl.style.transform = '';
+        }
+        const prevItems = s.itemsByRoomId.get(s.displacedRoomId) || [];
+        prevItems.forEach(it => {
+            if (it && it.el) {
+                it.el.classList.remove('is-room-child-displaced');
+                it.el.style.transform = '';
+            }
+        });
+        s.displacedRoomId = null;
+    }
+
+    function stopRoomAutoScroll() {
+        if (roomAutoScrollRaf) {
+            cancelAnimationFrame(roomAutoScrollRaf);
+            roomAutoScrollRaf = 0;
+        }
+    }
+
+    function startRoomAutoScroll() {
+        if (roomAutoScrollRaf) return;
+        const tick = () => {
+            roomAutoScrollRaf = 0;
+            const s = activeRoomDragSession;
+            if (!s || !s.isDragging) return;
+            const viewport = document.getElementById('house-viewport');
+            if (viewport) {
+                const vpRect = viewport.getBoundingClientRect();
+                const edge = 52;
+                const speed = 11;
+                let scrollDx = 0;
+                let scrollDy = 0;
+                if (s.lastX < vpRect.left + edge) scrollDx = -speed;
+                else if (s.lastX > vpRect.right - edge) scrollDx = speed;
+                if (s.lastY < vpRect.top + edge + 40) scrollDy = -speed;
+                else if (s.lastY > vpRect.bottom - edge) scrollDy = speed;
+
+                if (scrollDx !== 0 || scrollDy !== 0) {
+                    const beforeL = viewport.scrollLeft;
+                    const beforeT = viewport.scrollTop;
+                    viewport.scrollLeft = Math.max(0, beforeL + scrollDx);
+                    viewport.scrollTop = Math.max(0, beforeT + scrollDy);
+                    if (viewport.scrollLeft !== beforeL || viewport.scrollTop !== beforeT) {
+                        s.boardRect = s.room.boardEl.getBoundingClientRect();
+                        updateRoomDragVisuals(s.lastX, s.lastY);
+                    }
+                }
+            }
+            roomAutoScrollRaf = requestAnimationFrame(tick);
+        };
+        roomAutoScrollRaf = requestAnimationFrame(tick);
+    }
+
+    function updateRoomDragVisuals(clientX, clientY) {
+        const s = activeRoomDragSession;
+        if (!s || !s.isDragging) return;
+
+        const room = s.room;
+        const rect = s.boardRect || room.boardEl.getBoundingClientRect();
+        const rInfo = s.draggedRoom;
+
+        const minCol = -rInfo.w;
+        const maxCol = room.gridW;
+        const minRow = -rInfo.h;
+        const maxRow = room.gridH;
+
+        const minPxX = minCol * tilePx;
+        const maxPxX = maxCol * tilePx;
+        const minPxY = minRow * tilePx;
+        const maxPxY = maxRow * tilePx;
+
+        const rawLeft = Math.max(minPxX, Math.min(maxPxX, (clientX - rect.left) - s.grabOffsetX));
+        const rawTop = Math.max(minPxY, Math.min(maxPxY, (clientY - rect.top) - s.grabOffsetY));
+
+        const dxPx = rawLeft - s.origLeftPx;
+        const dyPx = rawTop - s.origTopPx;
+
+        if (s.draggedRoomEl) {
+            s.draggedRoomEl.style.transform = `translate3d(${dxPx}px, ${dyPx}px, 0)`;
+        }
+        const draggedItems = s.itemsByRoomId.get(rInfo.id) || [];
+        draggedItems.forEach(it => {
+            if (it && it.el) {
+                it.el.style.transform = `translate3d(${dxPx}px, ${dyPx}px, 0)`;
+            }
+        });
+
+        const targetCol = Math.max(minCol, Math.min(maxCol, Math.round(rawLeft / tilePx)));
+        const targetRow = Math.max(minRow, Math.min(maxRow, Math.round(rawTop / tilePx)));
+        const plan = computeRoomDropPlan(room, s.allRooms, rInfo, targetCol, targetRow);
+        s.plan = plan;
+
+        if (s.displacedRoomId && s.displacedRoomId !== plan.displacedId) {
+            clearDisplacedRoomPreview(s);
+        }
+
+        if (plan.ok && plan.type === 'swap' && plan.targetRoom) {
+            const b = plan.targetRoom;
+            const bEl = findRoomElementInBoard(room.boardEl, b.id);
+            const bDxPx = (plan.bCol - b.col) * tilePx;
+            const bDyPx = (plan.bRow - b.row) * tilePx;
+            if (bEl) {
+                bEl.classList.add('is-room-displaced');
+                bEl.style.transform = `translate3d(${bDxPx}px, ${bDyPx}px, 0)`;
+            }
+            const bItems = s.itemsByRoomId.get(b.id) || [];
+            bItems.forEach(it => {
+                if (it && it.el) {
+                    it.el.classList.add('is-room-child-displaced');
+                    it.el.style.transform = `translate3d(${bDxPx}px, ${bDyPx}px, 0)`;
+                }
+            });
+            s.displacedRoomId = b.id;
+        }
+
+        if (s.placeholderEl) {
+            s.placeholderEl.style.width = (rInfo.w * tilePx) + 'px';
+            s.placeholderEl.style.height = (rInfo.h * tilePx) + 'px';
+            s.placeholderEl.style.transform = `translate3d(${plan.aCol * tilePx}px, ${plan.aRow * tilePx}px, 0)`;
+            s.placeholderEl.classList.add('visible');
+            s.placeholderEl.classList.toggle('blocked', !plan.ok);
+            const badge = s.placeholderEl.querySelector('.room-drag-placeholder-badge');
+            if (badge) {
+                if (!plan.ok) {
+                    badge.textContent = '⛔ Занято';
+                } else if (plan.type === 'swap' && plan.targetRoom) {
+                    badge.textContent = `🔄 Обмен: ${rInfo.name} ↔ ${plan.targetRoom.name}`;
+                } else if (plan.type === 'move') {
+                    badge.textContent = `📍 Место: ${rInfo.name}`;
+                } else {
+                    badge.textContent = `📍 ${rInfo.name}`;
+                }
+            }
+        }
+
+        if (s.draggedRoomEl) {
+            s.draggedRoomEl.classList.toggle('is-room-blocked', !plan.ok);
+        }
+    }
+
+    function enterRoomDragMode(clientX, clientY) {
+        const s = activeRoomDragSession;
+        if (!s || s.isDragging) return;
+
+        const perm = canEditRoomsInHouse();
+        if (!perm.ok) {
+            showHouseDragToast(perm.reason);
+            finishRoomDragSession(false);
+            return;
+        }
+
+        if (panSession) {
+            panSession = null;
+            const vp = document.getElementById('house-viewport');
+            if (vp) vp.classList.remove('is-panning');
+        }
+        clearSelectedItem();
+
+        s.isDragging = true;
+        s.boardRect = s.room.boardEl.getBoundingClientRect();
+        s.draggedRoomEl = findRoomElementInBoard(s.room.boardEl, s.draggedRoom.id);
+        s.placeholderEl = ensureRoomDragPlaceholder(s.room.boardEl);
+
+        if (s.draggedRoomEl) {
+            s.draggedRoomEl.classList.remove('is-room-holding');
+            s.draggedRoomEl.classList.add('is-room-dragging');
+        }
+        const draggedItems = s.itemsByRoomId.get(s.draggedRoom.id) || [];
+        draggedItems.forEach(it => {
+            if (it && it.el) it.el.classList.add('is-room-child-dragging');
+        });
+
+        s.room.boardEl.classList.add('is-room-drag-active');
+        if (s.room.gridOverlay) s.room.gridOverlay.classList.add('visible');
+
+        const viewport = document.getElementById('house-viewport');
+        if (viewport) viewport.classList.add('is-dragging-item');
+
+        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            try { navigator.vibrate(35); } catch (e) {}
+        }
+
+        updateRoomDragVisuals(clientX, clientY);
+        startRoomAutoScroll();
+    }
+
+    function handleRoomDragMove(clientX, clientY) {
+        const s = activeRoomDragSession;
+        if (!s) return false;
+        s.lastX = clientX;
+        s.lastY = clientY;
+
+        const dist = Math.hypot(clientX - s.startX, clientY - s.startY);
+        if (dist >= MOVE_CANCEL_THRESHOLD_PX) {
+            s.movedPastHold = true;
+        }
+
+        if (!s.isDragging) {
+            if (dist >= MOVE_CANCEL_THRESHOLD_PX) {
+                finishRoomDragSession(false);
+                return true;
+            }
+            return false;
+        }
+
+        updateRoomDragVisuals(clientX, clientY);
+        return false;
+    }
+
+    async function commitRoomsLayoutChange(room, nextRooms, prevSnapshot, summaryMsg) {
+        if (!window.UserHousesSync || typeof window.UserHousesSync.applyRoomsLayout !== 'function') {
+            showHouseDragToast('❌ Модуль синхронизации комнат не загружен');
+            return false;
+        }
+        const houseRef = getActiveHouseCmdRef();
+        try {
+            await window.UserHousesSync.applyRoomsLayout(activeHouseUser, houseRef, nextRooms, room);
+            activeHouseRecord = window.UserHousesSync.findHouse(activeHouseUser, houseRef) || activeHouseRecord;
+            refreshRoomOverlayAndLabel(room);
+            room.items.forEach(it => applyItemGeometry(it));
+            layoutAllBoards(true);
+            updateHouseTopNav(activeHouseUser, activeEffectiveCfg || window.HOUSE_CONFIG || {}, activeHouseRecord, room);
+
+            const canUndo = Array.isArray(prevSnapshot) && prevSnapshot.length > 0;
+            showHouseDragToast(summaryMsg, canUndo ? () => {
+                enqueueConsoleAction(() => commitRoomsLayoutChange(room, prevSnapshot, null, '↩️ Расположение комнат возвращено'));
+            } : null);
+            return true;
+        } catch (err) {
+            showHouseDragToast((err && err.message) ? err.message : '❌ Не удалось сохранить положение комнат');
+            return false;
+        }
+    }
+
+    function finishRoomDragSession(commit) {
+        const s = activeRoomDragSession;
+        if (!s) return;
+        activeRoomDragSession = null;
+
+        clearTimeout(s.holdTimer);
+        clearTimeout(s.holdVisualTimer);
+        stopRoomAutoScroll();
+
+        const room = s.room;
+        if (s.holdEl) s.holdEl.classList.remove('is-room-holding');
+        if (s.draggedRoomEl) {
+            s.draggedRoomEl.classList.remove('is-room-holding', 'is-room-dragging', 'is-room-blocked');
+            s.draggedRoomEl.style.transform = '';
+        }
+        const draggedItems = s.itemsByRoomId.get(s.draggedRoom.id) || [];
+        draggedItems.forEach(it => {
+            if (it && it.el) {
+                it.el.classList.remove('is-room-child-dragging');
+                it.el.style.transform = '';
+            }
+        });
+        clearDisplacedRoomPreview(s);
+
+        if (s.isDragging) {
+            const viewport = document.getElementById('house-viewport');
+            if (viewport) viewport.classList.remove('is-dragging-item');
+            if (room.boardEl) room.boardEl.classList.remove('is-room-drag-active');
+            if (room.gridOverlay) room.gridOverlay.classList.remove('visible');
+            if (s.placeholderEl) s.placeholderEl.classList.remove('visible', 'blocked');
+
+            justDraggedUntil = Date.now() + 350;
+
+            const plan = s.plan;
+            if (commit && plan && plan.ok && plan.type !== 'noop' && Array.isArray(plan.nextRooms)) {
+                const msg = plan.type === 'swap' && plan.targetRoom
+                    ? `🔄 ${s.draggedRoom.name} ↔ ${plan.targetRoom.name}`
+                    : `🏠 Комната «${s.draggedRoom.name}» перемещена`;
+                const prevSnapshot = s.allRooms.map(r => ({ ...r }));
+                enqueueConsoleAction(() => commitRoomsLayoutChange(room, plan.nextRooms, prevSnapshot, msg));
+            } else if (commit && plan && !plan.ok) {
+                showHouseDragToast('⛔ Здесь недостаточно места или комнаты наезжают друг на друга');
+            }
+        }
+    }
+
+    function startRoomSession(mode, hit, clientX, clientY, pointerOrTouchId) {
+        if (activeRoomDragSession) finishRoomDragSession(false);
+        if (!hit || !hit.room || !hit.targetRoom || !hit.room.boardEl) return;
+
+        const { room, targetRoom, allRooms, boardRect } = hit;
+        const origLeftPx = targetRoom.col * tilePx;
+        const origTopPx = targetRoom.row * tilePx;
+        const grabOffsetX = clientX - (boardRect.left + origLeftPx);
+        const grabOffsetY = clientY - (boardRect.top + origTopPx);
+
+        const session = {
+            mode,
+            room,
+            allRooms,
+            draggedRoom: targetRoom,
+            boardRect,
+            itemsByRoomId: assignRoomItemsSnapshot(room, allRooms),
+            touchId: mode === 'touch' ? pointerOrTouchId : null,
+            pointerId: mode === 'pointer' ? pointerOrTouchId : null,
+            startX: clientX,
+            startY: clientY,
+            lastX: clientX,
+            lastY: clientY,
+            origLeftPx,
+            origTopPx,
+            grabOffsetX,
+            grabOffsetY,
+            holdEl: findRoomElementInBoard(room.boardEl, targetRoom.id),
+            draggedRoomEl: null,
+            placeholderEl: null,
+            displacedRoomId: null,
+            plan: null,
+            isDragging: false,
+            movedPastHold: false,
+            holdVisualTimer: null,
+            holdTimer: null
+        };
+
+        session.holdVisualTimer = setTimeout(() => {
+            if (activeRoomDragSession === session && !session.movedPastHold && !session.isDragging && session.holdEl) {
+                session.holdEl.classList.add('is-room-holding');
+            }
+        }, HOLD_VISUAL_DELAY_MS);
+
+        session.holdTimer = setTimeout(() => {
+            if (activeRoomDragSession === session && session.mode === mode && !session.movedPastHold) {
+                enterRoomDragMode(session.lastX, session.lastY);
+            }
+        }, HOLD_TO_DRAG_MS);
+
+        activeRoomDragSession = session;
+    }
+
     function initInteractions() {
         if (interactionsBound) return;
         interactionsBound = true;
@@ -2418,34 +3120,47 @@
         });
 
         document.addEventListener('contextmenu', e => {
-            if (e.target && e.target.closest && e.target.closest('.room-item')) {
+            if (e.target && e.target.closest && (e.target.closest('.room-item') || e.target.closest('.room-board'))) {
                 e.preventDefault();
             }
         });
 
         document.addEventListener('touchstart', (e) => {
-            if (!e.touches || e.touches.length !== 1) return;
+            if (!e.touches || e.touches.length !== 1) {
+                if (activeRoomDragSession && !activeRoomDragSession.isDragging) {
+                    finishRoomDragSession(false);
+                }
+                return;
+            }
             const target = e.target;
             if (!target || !target.closest) return;
-            if (target.closest('.house-item-action-bar') || target.closest('.house-drag-toast') || target.closest('.top-nav')) {
+            if (target.closest('.house-item-action-bar') || target.closest('.house-drag-toast') || target.closest('.top-nav') || target.closest('.house-empty-state')) {
                 return;
             }
             const itemEl = target.closest('.room-item');
             if (itemEl && target.closest('.appliance-object') && itemEl._houseRoomItem) {
                 touchEmptySession = null;
+                if (activeRoomDragSession) finishRoomDragSession(false);
                 const t = e.touches[0];
                 startItemSession('touch', itemEl._houseRoomItem, t.clientX, t.clientY, t.identifier);
                 return;
             }
 
+            const t = e.touches[0];
             if (selectedItem && target.closest('.house-viewport')) {
-                const t = e.touches[0];
                 touchEmptySession = {
                     touchId: t.identifier,
                     startX: t.clientX,
                     startY: t.clientY,
                     moved: false
                 };
+            }
+
+            if (target.closest('.room-board')) {
+                const hit = findRoomAtClientPoint(t.clientX, t.clientY);
+                if (hit) {
+                    startRoomSession('touch', hit, t.clientX, t.clientY, t.identifier);
+                }
             }
         }, { capture: true, passive: true });
 
@@ -2457,16 +3172,29 @@
                     touchEmptySession.moved = true;
                 }
             }
-            if (!activeDragSession || activeDragSession.mode !== 'touch') return;
-            const t = findTrackedTouch(e.touches, activeDragSession.touchId) ||
-                      findTrackedTouch(e.changedTouches, activeDragSession.touchId);
-            if (!t) return;
+            if (activeDragSession && activeDragSession.mode === 'touch') {
+                const t = findTrackedTouch(e.touches, activeDragSession.touchId) ||
+                          findTrackedTouch(e.changedTouches, activeDragSession.touchId);
+                if (!t) return;
 
-            if (activeDragSession.isDragging) {
-                if (e.cancelable) e.preventDefault();
-                e.stopPropagation();
+                if (activeDragSession.isDragging) {
+                    if (e.cancelable) e.preventDefault();
+                    e.stopPropagation();
+                }
+                handleDragMove(t.clientX, t.clientY);
+                return;
             }
-            handleDragMove(t.clientX, t.clientY);
+            if (activeRoomDragSession && activeRoomDragSession.mode === 'touch') {
+                const t = findTrackedTouch(e.touches, activeRoomDragSession.touchId) ||
+                          findTrackedTouch(e.changedTouches, activeRoomDragSession.touchId);
+                if (!t) return;
+
+                if (activeRoomDragSession.isDragging) {
+                    if (e.cancelable) e.preventDefault();
+                    e.stopPropagation();
+                }
+                handleRoomDragMove(t.clientX, t.clientY);
+            }
         }, { capture: true, passive: false });
 
         document.addEventListener('touchend', (e) => {
@@ -2479,20 +3207,30 @@
                     touchEmptySession = null;
                 }
             }
-            if (!activeDragSession || activeDragSession.mode !== 'touch') return;
-            const t = findTrackedTouch(e.changedTouches, activeDragSession.touchId);
-            if (!t) return;
+            if (activeDragSession && activeDragSession.mode === 'touch') {
+                const t = findTrackedTouch(e.changedTouches, activeDragSession.touchId);
+                if (!t) return;
 
-            if (activeDragSession.isDragging) {
-                if (e.cancelable) e.preventDefault();
-                finishDragSession(true, false);
+                if (activeDragSession.isDragging) {
+                    if (e.cancelable) e.preventDefault();
+                    finishDragSession(true, false);
+                    return;
+                }
+
+                const moved = Math.hypot(t.clientX - activeDragSession.startX, t.clientY - activeDragSession.startY) >= MOVE_CANCEL_THRESHOLD_PX;
+                const isLinkTap = !moved && !activeDragSession.movedPastTap && activeDragSession.item.el.tagName === 'A';
+                if (isLinkTap && e.cancelable) e.preventDefault();
+                finishDragSession(false, isLinkTap);
                 return;
             }
-
-            const moved = Math.hypot(t.clientX - activeDragSession.startX, t.clientY - activeDragSession.startY) >= MOVE_CANCEL_THRESHOLD_PX;
-            const isLinkTap = !moved && !activeDragSession.movedPastTap && activeDragSession.item.el.tagName === 'A';
-            if (isLinkTap && e.cancelable) e.preventDefault();
-            finishDragSession(false, isLinkTap);
+            if (activeRoomDragSession && activeRoomDragSession.mode === 'touch') {
+                const t = findTrackedTouch(e.changedTouches, activeRoomDragSession.touchId);
+                if (!t) return;
+                if (activeRoomDragSession.isDragging && e.cancelable) {
+                    e.preventDefault();
+                }
+                finishRoomDragSession(Boolean(activeRoomDragSession.isDragging));
+            }
         }, { capture: true, passive: false });
 
         document.addEventListener('touchcancel', (e) => {
@@ -2500,10 +3238,14 @@
                 const te = findTrackedTouch(e.changedTouches, touchEmptySession.touchId);
                 if (te) touchEmptySession = null;
             }
-            if (!activeDragSession || activeDragSession.mode !== 'touch') return;
-            const t = findTrackedTouch(e.changedTouches, activeDragSession.touchId);
-            if (!t) return;
-            finishDragSession(Boolean(activeDragSession.isDragging && activeDragSession.canDrop), false);
+            if (activeDragSession && activeDragSession.mode === 'touch') {
+                const t = findTrackedTouch(e.changedTouches, activeDragSession.touchId);
+                if (t) finishDragSession(Boolean(activeDragSession.isDragging && activeDragSession.canDrop), false);
+            }
+            if (activeRoomDragSession && activeRoomDragSession.mode === 'touch') {
+                const t = findTrackedTouch(e.changedTouches, activeRoomDragSession.touchId);
+                if (t) finishRoomDragSession(false);
+            }
         }, { capture: true });
 
         document.addEventListener('pointerdown', (e) => {
@@ -2511,11 +3253,12 @@
             if (e.button !== undefined && e.button !== 0) return;
 
             const target = e.target;
-            if (target && target.closest && (target.closest('.house-item-action-bar') || target.closest('.house-drag-toast'))) {
+            if (target && target.closest && (target.closest('.house-item-action-bar') || target.closest('.house-drag-toast') || target.closest('.house-empty-state'))) {
                 return;
             }
             const itemEl = target && target.closest ? target.closest('.room-item') : null;
             if (itemEl && target.closest('.appliance-object') && itemEl._houseRoomItem) {
+                if (activeRoomDragSession) finishRoomDragSession(false);
                 startItemSession('pointer', itemEl._houseRoomItem, e.clientX, e.clientY, e.pointerId);
                 return;
             }
@@ -2530,6 +3273,13 @@
                     startScrollTop: viewport.scrollTop
                 };
                 viewport.classList.add('is-panning');
+
+                if (target.closest('.room-board')) {
+                    const hit = findRoomAtClientPoint(e.clientX, e.clientY);
+                    if (hit) {
+                        startRoomSession('pointer', hit, e.clientX, e.clientY, e.pointerId);
+                    }
+                }
             }
         });
 
@@ -2551,6 +3301,13 @@
                 }
                 return;
             }
+            if (activeRoomDragSession && activeRoomDragSession.mode === 'pointer' && e.pointerId === activeRoomDragSession.pointerId) {
+                const isRoomDragging = activeRoomDragSession.isDragging;
+                handleRoomDragMove(e.clientX, e.clientY);
+                if (isRoomDragging) {
+                    return;
+                }
+            }
             if (panSession && e.pointerId === panSession.pointerId && viewport) {
                 if (Math.hypot(e.clientX - panSession.startX, e.clientY - panSession.startY) >= MOVE_CANCEL_THRESHOLD_PX) {
                     panSession.moved = true;
@@ -2563,6 +3320,9 @@
         function endPointerOrPan(e, isCancel) {
             if (activeDragSession && activeDragSession.mode === 'pointer' && e.pointerId === activeDragSession.pointerId) {
                 finishDragSession(isCancel ? Boolean(activeDragSession.isDragging && activeDragSession.canDrop) : true, false);
+            }
+            if (activeRoomDragSession && activeRoomDragSession.mode === 'pointer' && e.pointerId === activeRoomDragSession.pointerId) {
+                finishRoomDragSession(!isCancel && Boolean(activeRoomDragSession.isDragging));
             }
             if (panSession && e.pointerId === panSession.pointerId) {
                 const shouldDeselect = !isCancel && !panSession.moved && selectedItem;
@@ -2828,14 +3588,8 @@
     document.addEventListener('DOMContentLoaded', initHousePage);
 
     if ('serviceWorker' in navigator) {
-        let swRefreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (swRefreshing) return;
-            swRefreshing = true;
-            window.location.reload();
-        });
         window.addEventListener('load', () => {
-            navigator.serviceWorker.register('/service-worker.js?v=20261202_1', { updateViaCache: 'none' })
+            navigator.serviceWorker.register('/service-worker.js?v=20261206_1', { updateViaCache: 'none' })
                 .then((reg) => {
                     if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
                 })
@@ -2916,6 +3670,8 @@
         layoutAllBoards,
         jumpToQuadrant,
         syncAllRoomsWithDatabase,
-        refreshAfterExternalChange
+        refreshAfterExternalChange,
+        computeRoomDropPlan,
+        getEditableRoomsList
     };
 })();

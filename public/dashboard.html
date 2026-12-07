@@ -17,12 +17,12 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="icon" type="image/svg+xml" href="/icon.svg">
     
-    <link rel="stylesheet" href="/style.css?v=20261202_1">
+    <link rel="stylesheet" href="/style.css?v=20261205_1">
     <link rel="stylesheet" href="/dashboard.css?v=20261202_1">
     
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="/api.js?v=20261202_1"></script>
-    <script src="/helpers.js?v=20261202_1"></script>
+    <script src="/api.js?v=20261204_1"></script>
+    <script src="/helpers.js?v=20261205_1"></script>
     <script src="/localization.js?v=20261202_1"></script>
 </head>
 <body>
@@ -73,14 +73,8 @@
     <script src="/dashboard-ui.js?v=20261202_1"></script>
     <script>
     if ('serviceWorker' in navigator) {
-        let swRefreshing = false;
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (swRefreshing) return;
-            swRefreshing = true;
-            window.location.reload();
-        });
         window.addEventListener('load', () => {
-            navigator.serviceWorker.register('/service-worker.js?v=20261202_1', { updateViaCache: 'none' })
+            navigator.serviceWorker.register('/service-worker.js?v=20261205_2', { updateViaCache: 'none' })
                 .then((reg) => {
                     if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
                 })

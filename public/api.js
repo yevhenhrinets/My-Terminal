@@ -6,16 +6,28 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
     const url = window.SUPABASE_URL;
     const key = window.SUPABASE_ANON_KEY;
 
+    async function getActiveBearerToken() {
+        try {
+            if (window.supabaseClient && window.supabaseClient.auth && typeof window.supabaseClient.auth.getSession === 'function') {
+                const { data } = await window.supabaseClient.auth.getSession();
+                const token = data && data.session && data.session.access_token;
+                if (token) return token;
+            }
+        } catch (e) {}
+        return key;
+    }
+
     // Прямой REST-клиент для Supabase (работает ВСЕГДА, даже если CDN @supabase/supabase-js недоступен или заблокирован)
     window.supabaseDirectApi = {
         async select(table, query = '') {
+            const token = await getActiveBearerToken();
             const endpoint = `${url}/rest/v1/${table}${query ? '?' + query : ''}`;
             const res = await fetch(endpoint, {
                 method: 'GET',
                 cache: 'no-store',
                 headers: {
                     'apikey': key,
-                    'Authorization': `Bearer ${key}`,
+                    'Authorization': `Bearer ${token}`,
                     'Accept': 'application/json'
                 }
             });
@@ -35,6 +47,7 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
         },
 
         async insert(table, rows, reqOpts = {}) {
+            const token = await getActiveBearerToken();
             const endpoint = `${url}/rest/v1/${table}`;
             const bodyStr = JSON.stringify(rows);
             const useKeepalive = Boolean(reqOpts && reqOpts.keepalive && bodyStr.length < 60000);
@@ -43,7 +56,7 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
                 keepalive: useKeepalive,
                 headers: {
                     'apikey': key,
-                    'Authorization': `Bearer ${key}`,
+                    'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json',
                     'Prefer': 'return=representation'
                 },
@@ -65,6 +78,7 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
         },
 
         async upsert(table, rows, reqOpts = {}) {
+            const token = await getActiveBearerToken();
             const endpoint = `${url}/rest/v1/${table}`;
             const bodyStr = JSON.stringify(rows);
             const useKeepalive = Boolean(reqOpts && reqOpts.keepalive && bodyStr.length < 60000);
@@ -73,7 +87,7 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
                 keepalive: useKeepalive,
                 headers: {
                     'apikey': key,
-                    'Authorization': `Bearer ${key}`,
+                    'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json',
                     'Prefer': 'resolution=merge-duplicates,return=representation'
                 },
@@ -95,7 +109,12 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
         },
 
         async update(table, id, data, reqOpts = {}) {
-            const endpoint = `${url}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`;
+            return this.updateByFilter(table, `id=eq.${encodeURIComponent(id)}`, data, reqOpts);
+        },
+
+        async updateByFilter(table, filterQuery, data, reqOpts = {}) {
+            const token = await getActiveBearerToken();
+            const endpoint = `${url}/rest/v1/${table}${filterQuery ? '?' + filterQuery : ''}`;
             const bodyStr = JSON.stringify(data);
             const useKeepalive = Boolean(reqOpts && reqOpts.keepalive && bodyStr.length < 60000);
             const res = await fetch(endpoint, {
@@ -103,7 +122,7 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
                 keepalive: useKeepalive,
                 headers: {
                     'apikey': key,
-                    'Authorization': `Bearer ${key}`,
+                    'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json',
                     'Prefer': 'return=representation'
                 },
@@ -124,13 +143,15 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
             return parsed;
         },
 
-        async delete(table, id) {
-            const endpoint = `${url}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}`;
+        async delete(table, id, extraFilter = '') {
+            const token = await getActiveBearerToken();
+            const suffix = extraFilter ? `&${extraFilter}` : '';
+            const endpoint = `${url}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}${suffix}`;
             const res = await fetch(endpoint, {
                 method: 'DELETE',
                 headers: {
                     'apikey': key,
-                    'Authorization': `Bearer ${key}`
+                    'Authorization': `Bearer ${token}`
                 }
             });
             if (!res.ok) {
@@ -148,11 +169,56 @@ window.SUPABASE_ANON_KEY = 'sb_publishable_HdMyTN9U9GOMG1DzpJcrDg_6RCnU37G';
         }
     };
 
-    // Диагностическая функция для проверки подключения к Supabase
-    window.testSupabaseConnection = async function() {
+    // Диагностическая функция для проверки подключения к Supabase строго в рамках текущего пользователя
+    window.testSupabaseConnection = async function(options = {}) {
         const start = performance.now();
         try {
-            const data = await window.supabaseDirectApi.select('missions', 'select=*&limit=10');
+            let singleUserId = options && options.targetUserId ? String(options.targetUserId).trim() : '';
+            let isDelegated = Boolean(options && options.delegatedOnly);
+
+            if (!singleUserId && window.MissionsStore && typeof window.MissionsStore.getScopeInfo === 'function') {
+                const scope = window.MissionsStore.getScopeInfo();
+                if (scope && scope.isAuthenticated && scope.targetUserId) {
+                    singleUserId = String(scope.targetUserId);
+                    isDelegated = scope.mode === 'admin_delegated';
+                }
+            }
+
+            if (!singleUserId || singleUserId === 'guest') {
+                const latency = Math.round(performance.now() - start);
+                return {
+                    ok: false,
+                    latency,
+                    count: 0,
+                    data: null,
+                    error: {
+                        message: 'Требуется авторизация (login) для доступа к облачной таблице поручений.',
+                        code: 'AUTH_REQUIRED',
+                        details: '',
+                        hint: 'Войдите в аккаунт через команду login.',
+                        status: 401
+                    }
+                };
+            }
+
+            const safeCols = 'id,title,position,status,created_at,created_display,completed_at,completed_display,is_daily,completed_local_date,owner_id';
+            const filter = isDelegated
+                ? `select=${safeCols}&owner_id=eq.${encodeURIComponent(singleUserId)}&is_delegated=eq.true&limit=10`
+                : `select=${safeCols}&owner_id=eq.${encodeURIComponent(singleUserId)}&limit=10`;
+
+            let data;
+            try {
+                data = await window.supabaseDirectApi.select('missions', filter);
+            } catch (err) {
+                const msg = String(err && (err.message || err.details || err.hint) || '').toLowerCase();
+                if (!isDelegated && (String(err?.code || '').toUpperCase() === 'PGRST204' || String(err?.code || '').toUpperCase() === '42703' || msg.includes('owner_id'))) {
+                    const legacyFilter = `select=id,title,position,status,created_at,created_display,completed_at,completed_display,is_daily,completed_local_date&created_by=eq.${encodeURIComponent(singleUserId)}&limit=10`;
+                    data = await window.supabaseDirectApi.select('missions', legacyFilter);
+                } else {
+                    throw err;
+                }
+            }
+
             const latency = Math.round(performance.now() - start);
             return {
                 ok: true,

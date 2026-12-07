@@ -322,12 +322,21 @@ CommandRegistry.register({
     }
 });
 
+function resolveHouseRecordUrl(h) {
+    if (!h) return '/house/index.html';
+    if (h.url) return h.url;
+    if (h.id === 'house1') return '/house/index.html';
+    if (h.id === 'house2') return '/house2/index.html';
+    if (h.id === 'house3') return '/house3/index.html';
+    return `/house/index.html?house=${encodeURIComponent(h.id)}`;
+}
+
 // Универсальный маршрутизатор: go to <цель> / go <цель>
 CommandRegistry.register({
     names: ['go to', 'go', 'перейти', 'перейти в', 'открыть', 'open'],
-    description: 'Универсальный переход к страницам и локациям (home 1/2/3, house 1/2/3, Чапаева, missions, dashboard, terminal...)',
+    description: 'Универсальный переход к домам по номеру или имени (1, 2, 3, 4, Чапаева...) и разделам (missions, dashboard, terminal...)',
     category: 'House',
-    usage: 'go to <home 1 | home 2 | Чапаева | missions | dashboard | terminal>',
+    usage: 'go to <номер/имя дома | missions | dashboard | terminal>',
     handler: async (parameters, options = {}) => {
         const matchedCmd = String((parameters && parameters.matchedCmd) || 'go to').trim().toLowerCase();
         const rawTargetOrig = (parameters && parameters.raw_args ? String(parameters.raw_args) : (parameters && Array.isArray(parameters.args) ? parameters.args.join(' ') : '')).trim();
@@ -373,6 +382,9 @@ CommandRegistry.register({
             'поручения': 'go to missions',
             'поручення': 'go to missions',
             'завдання': 'go to missions',
+            '1': 'go to home 1',
+            '2': 'go to home 2',
+            '3': 'go to home 3',
             'home': 'go to home 1',
             'home 1': 'go to home 1',
             'home1': 'go to home 1',
@@ -384,6 +396,7 @@ CommandRegistry.register({
             'дім': 'go to home 1',
             'дім 1': 'go to home 1',
             'будинок': 'go to home 1',
+            'будинок 1': 'go to home 1',
             'hall': 'go to hall',
             'hall 1': 'go to hall',
             'hall.html': 'go to hall',
@@ -480,16 +493,16 @@ CommandRegistry.register({
             'продолжить': 'continue'
         };
 
-        // Если в 1 строку ввели переименованный/пользовательский дом (go to Чапаева / open Строителей) или валидный артикль (go to the kitchen)
+        // Если в 1 строку ввели переименованный/пользовательский дом (go to Чапаева / go to 4) или валидный артикль (go to the kitchen)
         const user = typeof fetchCurrentUser === 'function' ? await fetchCurrentUser(true) : null;
         if (!(options && options.fromTwoStepBar)) {
             if (!rawTarget) {
                 return {
-                    response: `🧭 Режим перехода (\`${matchedCmd}\`): введите раздел (напр: \`home 1\`, \`home 2\`, \`Чапаева\`, \`missions\`, \`dashboard\`, \`notes\`) и нажмите Enter (или ✕ для отмены).`,
+                    response: `🧭 Режим перехода (\`${matchedCmd}\`): введите номер дома (1, 2, 3, 4...), имя дома (напр: \`Чапаева\`) или раздел (\`missions\`, \`dashboard\`, \`notes\`) и нажмите Enter (или ✕ для отмены).`,
                     style: 'output-info',
                     commandPrefix: matchedCmd,
                     inputValue: '',
-                    inputPlaceholder: 'Раздел (home 1, Чапаева, missions, dashboard)...'
+                    inputPlaceholder: 'Номер дома (1, 2, 3...), имя дома или раздел...'
                 };
             }
 
@@ -501,16 +514,17 @@ CommandRegistry.register({
                         new Promise(resolve => setTimeout(resolve, 450))
                     ]);
                 } catch (e) {}
-                const cleanedRef = effectiveOrig.replace(/^(home|house|дом|дім|будинок)\s+/i, '').trim();
+                const cleanedRef = effectiveOrig.replace(/^(?:home|house|дом|дім|будинок)\s+/i, '').replace(/^[№#]\s*/, '').trim();
                 const foundHouse = window.UserHousesSync.findHouse(user, effectiveOrig) || window.UserHousesSync.findHouse(user, cleanedRef);
-                if (foundHouse && foundHouse.url) {
+                if (foundHouse) {
+                    const houseUrl = resolveHouseRecordUrl(foundHouse);
                     if (options && options.skipRedirect) {
-                        return { response: `🆕 Открываю ${foundHouse.name} в новой вкладке: ${foundHouse.url}`, style: 'output-info' };
+                        return { response: `🆕 Открываю ${foundHouse.name} в новой вкладке: ${houseUrl}`, style: 'output-info' };
                     }
                     setTimeout(() => {
-                        window.location.href = foundHouse.url;
+                        window.location.href = houseUrl;
                     }, 200);
-                    return { response: `🚀 Переход в ${foundHouse.name} (${foundHouse.url})...`, style: 'output-info' };
+                    return { response: `🚀 Переход в ${foundHouse.name} (${houseUrl})...`, style: 'output-info' };
                 }
             }
 
@@ -519,26 +533,28 @@ CommandRegistry.register({
                 return rejectInlineParamsError(
                     matchedCmd,
                     'notes',
-                    '💡 Либо введите готовую словесную команду: `go to home 1`, `go to Чапаева`, `go to missions`, `go to dashboard`, `go to terminal`.'
+                    '💡 Либо нажмите кнопку `Go to` и введите номер или имя дома (`1`, `2`, `4`, `Чапаева`), либо раздел (`missions`, `dashboard`).'
                 );
             }
         }
 
         if (!effectiveTarget) {
             return {
-                response: '🧭 Укажите раздел для перехода.',
+                response: '🧭 Укажите номер/имя дома или раздел для перехода.',
                 style: 'output-error'
             };
         }
 
         const resolvedCmd = routeAliases[effectiveTarget] || effectiveTarget;
+        const isDirectPageAlias = Boolean(routeAliases[effectiveTarget]) && !/^(?:(?:home|house|дом|дім|будинок)\s*)?(?:№|#)?\s*\d+$/.test(effectiveTarget);
         const targetHandler = window.CommandRegistry ? window.CommandRegistry.getHandler(resolvedCmd) : null;
 
-        if (targetHandler && resolvedCmd !== 'go to' && resolvedCmd !== 'go' && resolvedCmd !== 'open') {
+        // Системные разделы и комнаты (missions, dashboard, notes, kitchen, hall...) имеют приоритет над поиском по имени
+        if (isDirectPageAlias && targetHandler && resolvedCmd !== 'go to' && resolvedCmd !== 'go' && resolvedCmd !== 'open') {
             return await targetHandler({ args: [], raw_args: '' }, { ...options, fromTwoStepBar: true });
         }
 
-        // Проверяем пользовательские дома текущего аккаунта (напр. go to -> home 4 / Дача / Чапаева / Дом 2)
+        // Проверяем дома текущего аккаунта (по номеру: 1, 2, 3, 4... или по имени: Дача, Чапаева, Дом 2)
         if (user && !user.isGuest && window.UserHousesSync) {
             try {
                 await Promise.race([
@@ -546,21 +562,35 @@ CommandRegistry.register({
                     new Promise(resolve => setTimeout(resolve, 450))
                 ]);
             } catch (e) {}
-            const cleanedRef = effectiveOrig.replace(/^(home|house|дом|дім|будинок)\s+/i, '').trim();
+            const cleanedRef = effectiveOrig.replace(/^(?:home|house|дом|дім|будинок)\s+/i, '').replace(/^[№#]\s*/, '').trim();
             const foundHouse = window.UserHousesSync.findHouse(user, effectiveOrig) || window.UserHousesSync.findHouse(user, cleanedRef);
-            if (foundHouse && foundHouse.url) {
+            if (foundHouse) {
+                const houseUrl = resolveHouseRecordUrl(foundHouse);
                 if (options && options.skipRedirect) {
-                    return { response: `🆕 Открываю ${foundHouse.name} в новой вкладке: ${foundHouse.url}`, style: 'output-info' };
+                    return { response: `🆕 Открываю ${foundHouse.name} в новой вкладке: ${houseUrl}`, style: 'output-info' };
                 }
                 setTimeout(() => {
-                    window.location.href = foundHouse.url;
+                    window.location.href = houseUrl;
                 }, 200);
-                return { response: `🚀 Переход в ${foundHouse.name} (${foundHouse.url})...`, style: 'output-info' };
+                return { response: `🚀 Переход в ${foundHouse.name} (${houseUrl})...`, style: 'output-info' };
             }
         }
 
+        // Запасной переход через зарегистрированный обработчик (в т.ч. для вывода понятной ошибки доступа/отсутствия дома)
+        if (targetHandler && resolvedCmd !== 'go to' && resolvedCmd !== 'go' && resolvedCmd !== 'open') {
+            return await targetHandler({ args: [], raw_args: '' }, { ...options, fromTwoStepBar: true });
+        }
+
+        // Если введён номер дома (например, 4, дом 4, №4), проверяем доступ и сообщаем статус
+        const houseNumMatch = effectiveOrig.match(/^(?:(?:home|house|дом|дім|будинок)\s*)?(?:№|#)?\s*(\d+)$/i);
+        if (houseNumMatch) {
+            const houseNum = parseInt(houseNumMatch[1], 10);
+            const accessErr = unwrapHouseGuardResult(await guardHouseAccess(`house${houseNum}`));
+            if (accessErr) return accessErr;
+        }
+
         return {
-            response: `❓ Неизвестный раздел "${rawTargetOrig}".\nДоступные варианты: \`go to home 1\`, \`go to home 2\`, \`go to home 3\`, \`go to missions\`, \`go to dashboard\`, \`go to terminal\``,
+            response: `❓ Неизвестный дом или раздел "${rawTargetOrig}".\nВведите номер дома (\`1\`, \`2\`, \`3\`, \`4\`), имя дома или раздел (\`missions\`, \`dashboard\`, \`terminal\`).`,
             style: 'output-error'
         };
     }

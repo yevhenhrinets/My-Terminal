@@ -118,7 +118,7 @@
         let h = null;
         let col = null;
         let row = null;
-        const sizeMatch = text.match(/\b(?:with\s+)?size\s+([1-9]|1[0-9]|20)\s*[*xх×]\s*([1-9]|1[0-9]|20)\b/i);
+        const sizeMatch = text.match(/\b(?:with\s+)?size\s+(\d+)\s*[*xх×]\s*(\d+)\b/i);
         if (sizeMatch) {
             w = parseInt(sizeMatch[1], 10);
             h = parseInt(sizeMatch[2], 10);
@@ -234,7 +234,7 @@
             const lastChip = String(steps[steps.length - 1] || '').trim().toLowerCase();
 
             // Поддержка ручного ввода модификаторов size / at перед домом
-            if (lastChip === 'to house' && /^with\s+size\s+([1-9]|1[0-9]|20)\s*[*xх×]\s*([1-9]|1[0-9]|20)$/i.test(cleanVal)) {
+            if (lastChip === 'to house' && /^with\s+size\s+(\d+)\s*[*xх×]\s*(\d+)$/i.test(cleanVal)) {
                 const m = cleanVal.match(/^with\s+size\s+(.+)$/i);
                 const basePart = steps.slice(0, -1);
                 return {
@@ -300,7 +300,7 @@
             for (let i = 2; i < steps.length - 1; i++) {
                 const k = String(steps[i] || '').toLowerCase();
                 if (k === 'with size' && steps[i + 1]) {
-                    const sm = String(steps[i + 1]).match(/^([1-9]|1[0-9]|20)\s*[*xх×]\s*([1-9]|1[0-9]|20)$/i);
+                    const sm = String(steps[i + 1]).match(/^(\d+)\s*[*xх×]\s*(\d+)$/i);
                     if (sm) { finalW = parseInt(sm[1], 10); finalH = parseInt(sm[2], 10); }
                 } else if (k === 'at' && steps[i + 1]) {
                     const cm = parseMoveCoords(steps[i + 1]);
@@ -2805,12 +2805,15 @@
             const rawArgs = (parameters && parameters.raw_args ? String(parameters.raw_args) : '').trim();
 
             const executeResizeRoom = async (roomRef, houseRef, sizeRaw) => {
-                const sm = String(sizeRaw || '').trim().match(/^([1-9]|1[0-9]|20)\s*[*xх×]\s*([1-9]|1[0-9]|20)$/i);
+                const sm = String(sizeRaw || '').trim().match(/^(\d+)\s*[*xх×]\s*(\d+)$/i);
                 if (!sm) {
-                    return { response: `⚠️ Укажите размер комнаты от 2×2 до 20×20 (например: \`8x6\`). Получено: "${sizeRaw}".`, style: 'output-error' };
+                    return { response: `⚠️ Укажите размер комнаты в формате \`WxH\` (например: \`8x6\`, минимум \`2x2\`). Получено: "${sizeRaw}".`, style: 'output-error' };
                 }
                 const newW = parseInt(sm[1], 10);
                 const newH = parseInt(sm[2], 10);
+                if (newW < 2 || newH < 2) {
+                    return { response: `⚠️ Минимальный размер комнаты — 2×2 (например: \`8x6\`). Получено: "${sizeRaw}".`, style: 'output-error' };
+                }
 
                 let resolvedHouseRef = String(houseRef || '').trim();
                 const runtimeHouse = options && options.houseRuntime && options.houseRuntime.house;
@@ -3011,4 +3014,309 @@
         'toggle',
         'Переключить состояние штор на окне (открыты/закрыты)'
     );
+
+    // 23. Копирование комнаты целиком (с размерами и всей мебелью/вещами, по умолчанию справа от оригинала)
+    //     copy room 5 as 6 | пошагово: copy room -> 5 -> (авто: as) -> 6
+    CommandRegistry.register({
+        names: [
+            'copy room', 'duplicate room', 'clone room',
+            'копировать комнату', 'скопировать комнату', 'дублировать комнату',
+            'скопіювати кімнату', 'копіювати кімнату'
+        ],
+        description: 'Скопировать комнату со всем содержимым и размером справа от оригинала: copy room 5 as 6',
+        category: 'House',
+        usage: 'copy room 5 as 6',
+        handler: async (parameters, options = {}) => {
+            const { user, error } = await requireAuthedUserForHouses();
+            if (error) return error;
+
+            const baseLabel = 'copy room';
+            const rawArgs = (parameters && parameters.raw_args ? String(parameters.raw_args) : '').trim();
+
+            const findHousesContainingRoom = (roomRef) => {
+                const boundList = typeof window.getUserBoundHouses === 'function' ? window.getUserBoundHouses(user) : [];
+                if (!window.UserHousesSync || typeof window.UserHousesSync.findRoom !== 'function') return [];
+                return boundList.filter(h => Boolean(window.UserHousesSync.findRoom(h, roomRef)));
+            };
+
+            const resolveHouseForCopy = (srcRoomRef, explicitHouseRef) => {
+                let resolvedHouseRef = String(explicitHouseRef || '').trim();
+                const runtimeHouse = options && options.houseRuntime && options.houseRuntime.house;
+                const runtimeRoom = options && options.houseRuntime && options.houseRuntime.room;
+                const boundList = typeof window.getUserBoundHouses === 'function' ? window.getUserBoundHouses(user) : [];
+
+                if (!resolvedHouseRef || isKeywordStep(resolvedHouseRef, ['skip', 'пропустить'])) {
+                    if (runtimeHouse && runtimeHouse.id) {
+                        resolvedHouseRef = runtimeHouse.id;
+                    } else if (boundList.length === 1) {
+                        resolvedHouseRef = boundList[0].id;
+                    } else {
+                        const matchedHouses = findHousesContainingRoom(srcRoomRef);
+                        if (matchedHouses.length === 1) {
+                            resolvedHouseRef = matchedHouses[0].id;
+                        } else if (matchedHouses.length > 1) {
+                            return { ambiguousHouses: matchedHouses };
+                        } else if (boundList.length === 0) {
+                            return { errorMsg: '⚠️ У вашего аккаунта пока нет домов. Создайте первый командой `Add house`.' };
+                        } else {
+                            return { errorMsg: `❌ Комната "${srcRoomRef}" не найдена ни в одном из ваших домов (${formatHousesSummary(user)}).` };
+                        }
+                    }
+                }
+                const liveRoom = (runtimeHouse && runtimeRoom && (
+                    String(runtimeHouse.id).toLowerCase() === resolvedHouseRef.toLowerCase() ||
+                    String(runtimeHouse.name || '').toLowerCase() === resolvedHouseRef.toLowerCase() ||
+                    String(runtimeHouse.number || '') === resolvedHouseRef
+                )) ? runtimeRoom : null;
+                return { houseRef: resolvedHouseRef, liveRoom };
+            };
+
+            const executeCopyRoom = async (srcRef, newName, explicitHouseRef = '') => {
+                if (window.UserHousesSync && typeof window.UserHousesSync.syncFromDb === 'function') {
+                    await window.UserHousesSync.syncFromDb(user).catch(() => {});
+                }
+                const cleanSrc = (typeof window.stripLeadingValidArticle === 'function')
+                    ? window.stripLeadingValidArticle(String(srcRef || '').trim())
+                    : String(srcRef || '').trim();
+                const cleanNew = String(newName || '').trim()
+                    .replace(/^(?:as|to|into|как|в)\s+/i, '')
+                    .replace(/^["']|["']$/g, '')
+                    .trim();
+                if (!cleanSrc) {
+                    return { response: '⚠️ Укажите исходную комнату для копирования.', style: 'output-error' };
+                }
+                if (!cleanNew) {
+                    return { response: '⚠️ Укажите новое имя для копии комнаты.', style: 'output-error' };
+                }
+
+                const hRes = resolveHouseForCopy(cleanSrc, explicitHouseRef);
+                if (hRes.ambiguousHouses) {
+                    return { ambiguousHouses: hRes.ambiguousHouses, cleanSrc, cleanNew };
+                }
+                if (hRes.errorMsg) {
+                    return { response: hRes.errorMsg, style: 'output-error' };
+                }
+
+                try {
+                    const res = await window.UserHousesSync.copyRoom(user, hRes.houseRef, cleanSrc, cleanNew, hRes.liveRoom);
+                    const syncText = res.synced ? '💾 Синхронизировано с БД.' : '💾 Сохранено локально.';
+                    const itemsText = `скопировано предметов: ${res.copiedItemsCount}`;
+                    return {
+                        response: `📋 Комната "${res.sourceRoom.name}" скопирована как "${res.newRoom.name}" (${res.newRoom.w}×${res.newRoom.h}, поз. ${res.newRoom.col},${res.newRoom.row} — справа от оригинала; ${itemsText}) в "${res.house.name}".\n${syncText}`,
+                        style: 'output-success',
+                        houseMutation: {
+                            action: 'copy_room',
+                            houseId: res.house.id,
+                            sourceRoomId: res.sourceRoom.id,
+                            roomId: res.newRoom.id,
+                            roomName: res.newRoom.name,
+                            col: res.newRoom.col,
+                            row: res.newRoom.row,
+                            w: res.newRoom.w,
+                            h: res.newRoom.h,
+                            copiedItemsCount: res.copiedItemsCount
+                        }
+                    };
+                } catch (err) {
+                    return { response: '❌ ' + (err && err.message ? err.message : String(err)), style: 'output-error' };
+                }
+            };
+
+            const parseOneLineCopyArgs = (str) => {
+                let text = String(str || '').trim();
+                let houseRef = '';
+                const hmEnd = text.match(/^(.*?)\s+(?:of|in)\s+(?:the\s+)?(?:house|home)\s+(.+)$/i);
+                if (hmEnd) {
+                    text = hmEnd[1].trim();
+                    houseRef = hmEnd[2].trim();
+                }
+                const asMatch = text.match(/^(.*?)\s+(?:as|to|into|->|→|=>|как|в)\s+(.+)$/i);
+                if (!asMatch) return null;
+                let srcRef = asMatch[1].trim();
+                const newName = asMatch[2].trim();
+                const hmSrc = srcRef.match(/^(.*?)\s+(?:of|in)\s+(?:the\s+)?(?:house|home)\s+(.+)$/i);
+                if (hmSrc && !houseRef) {
+                    srcRef = hmSrc[1].trim();
+                    houseRef = hmSrc[2].trim();
+                }
+                if (!srcRef || !newName) return null;
+                return { srcRef, newName, houseRef };
+            };
+
+            if ((!options || !options.fromTwoStepBar) && rawArgs) {
+                const parsed = parseOneLineCopyArgs(rawArgs);
+                if (!parsed) {
+                    return {
+                        response: '⚠️ Формат команды: `copy room <комната> as <новое имя>` (или с домом: `copy room 5 as 6 of house Дом 1`).\n💡 Либо введите просто `copy room` для пошагового ввода.',
+                        style: 'output-error'
+                    };
+                }
+                const res = await executeCopyRoom(parsed.srcRef, parsed.newName, parsed.houseRef);
+                if (res && res.ambiguousHouses) {
+                    const listStr = res.ambiguousHouses.map(h => `"${h.name}"`).join(', ');
+                    return {
+                        response: `🏠 Комната "${res.cleanSrc}" есть в нескольких домах: ${listStr} ➔ парсер добавил \`of house\`.\nВведите номер или название дома.`,
+                        style: 'output-info',
+                        commandSteps: [baseLabel, res.cleanSrc, 'as', res.cleanNew, 'of house'],
+                        nextStepLabel: 'of house',
+                        inputValue: '',
+                        inputPlaceholder: 'of house: номер или название дома...'
+                    };
+                }
+                return res;
+            }
+
+            if (!options || !options.fromTwoStepBar) {
+                return {
+                    response: '📋 copy room (Шаг 1/3): введите название или номер комнаты для копирования (ключевое слово `as` подставится автоматически).',
+                    style: 'output-info',
+                    commandSteps: [baseLabel],
+                    nextStepLabel: 'room',
+                    inputValue: '',
+                    inputPlaceholder: 'room: название или номер комнаты (напр: 5)...'
+                };
+            }
+
+            const steps = Array.isArray(options.pendingSteps) ? options.pendingSteps : [baseLabel];
+            const payload = String(options.stepPayload !== undefined ? options.stepPayload : rawArgs).trim();
+            const lastChip = String(steps[steps.length - 1] || '').trim().toLowerCase();
+
+            // Шаг 2: ввод исходной комнаты (или сразу "5 as 6")
+            if (steps.length === 1) {
+                if (!payload) {
+                    return {
+                        response: '⚠️ Укажите название или номер исходной комнаты.',
+                        style: 'output-error',
+                        commandSteps: steps,
+                        nextStepLabel: 'room',
+                        inputValue: '',
+                        inputPlaceholder: 'room: название или номер комнаты (напр: 5)...'
+                    };
+                }
+                const inlineAs = parseOneLineCopyArgs(payload);
+                if (inlineAs) {
+                    const res = await executeCopyRoom(inlineAs.srcRef, inlineAs.newName, inlineAs.houseRef);
+                    if (res && res.ambiguousHouses) {
+                        const listStr = res.ambiguousHouses.map(h => `"${h.name}"`).join(', ');
+                        return {
+                            response: `🏠 Комната "${res.cleanSrc}" есть в нескольких домах: ${listStr} ➔ парсер добавил \`of house\`.\nВведите дом.`,
+                            style: 'output-info',
+                            commandSteps: [steps[0] || baseLabel, res.cleanSrc, 'as', res.cleanNew, 'of house'],
+                            nextStepLabel: 'of house',
+                            inputValue: '',
+                            inputPlaceholder: 'of house: номер или название дома...'
+                        };
+                    }
+                    return res;
+                }
+                return {
+                    response: `🚪 Комната: "${payload}" ➔ парсер добавил \`as\`.\n✏️ Шаг 3/3: введите имя новой комнаты (например: \`6\`).`,
+                    style: 'output-info',
+                    commandSteps: [steps[0] || baseLabel, payload, 'as'],
+                    nextStepLabel: 'as',
+                    inputValue: '',
+                    inputPlaceholder: 'as: имя новой комнаты (напр: 6)...'
+                };
+            }
+
+            // Шаг 3: ввод нового имени после `as`
+            if (lastChip === 'as') {
+                if (isKeywordStep(payload, ['as', 'to', 'into', 'как', 'в'])) {
+                    return {
+                        response: '✏️ Введите имя новой комнаты (например: `6`).',
+                        style: 'output-info',
+                        commandSteps: steps,
+                        nextStepLabel: 'as',
+                        inputValue: '',
+                        inputPlaceholder: 'as: имя новой комнаты (напр: 6)...'
+                    };
+                }
+                const cleanNew = payload.replace(/^(?:as|to|into|как|в)\s+/i, '').trim();
+                if (!cleanNew) {
+                    return {
+                        response: '⚠️ Укажите новое имя комнаты.',
+                        style: 'output-error',
+                        commandSteps: steps,
+                        nextStepLabel: 'as',
+                        inputValue: '',
+                        inputPlaceholder: 'as: имя новой комнаты (напр: 6)...'
+                    };
+                }
+                const res = await executeCopyRoom(steps[1], cleanNew, '');
+                if (res && res.ambiguousHouses) {
+                    const listStr = res.ambiguousHouses.map(h => `"${h.name}"`).join(', ');
+                    return {
+                        response: `🏠 Комната "${res.cleanSrc}" есть в нескольких домах: ${listStr} ➔ парсер добавил \`of house\`.\nВведите номер или название дома.`,
+                        style: 'output-info',
+                        commandSteps: [...steps, res.cleanNew, 'of house'],
+                        nextStepLabel: 'of house',
+                        inputValue: '',
+                        inputPlaceholder: 'of house: номер или название дома...'
+                    };
+                }
+                return res;
+            }
+
+            // Совместимость, если пользователь сам вводил 'as'
+            if (steps.length === 2) {
+                if (!isKeywordStep(payload, ['as', 'to', 'into', 'как', 'в'])) {
+                    const res = await executeCopyRoom(steps[1], payload, '');
+                    if (res && res.ambiguousHouses) {
+                        return {
+                            response: `🏠 Укажите дом (${res.ambiguousHouses.map(h => `"${h.name}"`).join(', ')}).`,
+                            style: 'output-info',
+                            commandSteps: [...steps, 'as', res.cleanNew, 'of house'],
+                            nextStepLabel: 'of house',
+                            inputValue: '',
+                            inputPlaceholder: 'of house: номер или название дома...'
+                        };
+                    }
+                    return res;
+                }
+                return {
+                    response: '✏️ Введите имя новой комнаты (например: `6`).',
+                    style: 'output-info',
+                    commandSteps: [...steps, 'as'],
+                    nextStepLabel: 'as',
+                    inputValue: '',
+                    inputPlaceholder: 'as: имя новой комнаты (напр: 6)...'
+                };
+            }
+
+            // Шаг 4: выбор дома после `of house`
+            if (lastChip === 'of house') {
+                if (isKeywordStep(payload, ['of house', 'in house', 'of home', 'house'])) {
+                    return {
+                        response: `🏠 Введите номер или название дома (${formatHousesSummary(user)}).`,
+                        style: 'output-info',
+                        commandSteps: steps,
+                        nextStepLabel: 'of house',
+                        inputValue: '',
+                        inputPlaceholder: 'of house: номер или название дома...'
+                    };
+                }
+                const newNameVal = steps[3] || '';
+                const cleanHouse = payload.replace(/^(?:of|in)\s+(?:the\s+)?(?:house|home)\s+/i, '').trim();
+                const res = await executeCopyRoom(steps[1], newNameVal, cleanHouse);
+                if (res && res.ambiguousHouses) {
+                    return { response: `⚠️ Укажите один конкретный дом (${formatHousesSummary(user)}).`, style: 'output-error' };
+                }
+                return res;
+            }
+
+            const finalRes = await executeCopyRoom(steps[1], payload, '');
+            if (finalRes && finalRes.ambiguousHouses) {
+                return {
+                    response: `🏠 Укажите дом (${finalRes.ambiguousHouses.map(h => `"${h.name}"`).join(', ')}).`,
+                    style: 'output-info',
+                    commandSteps: [...steps, finalRes.cleanNew, 'of house'],
+                    nextStepLabel: 'of house',
+                    inputValue: '',
+                    inputPlaceholder: 'of house: номер или название дома...'
+                };
+            }
+            return finalRes;
+        }
+    });
 })();
+

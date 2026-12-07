@@ -376,11 +376,14 @@ function getHouseDefinition(houseIdOrPath) {
     if (raw === 'house1' || raw === 'home1' || raw === '1' || raw === 'house' || raw === 'home' || raw === 'house1_square' || raw.includes('/house/') || raw === '/house' || raw.includes('kitchen.html') || raw.includes('hall.html')) {
         return HOUSE_DEFINITIONS[0];
     }
+    const numMatch = raw.match(/^(?:house|home)?(\d+)$/);
+    const cleanId = numMatch ? `house${parseInt(numMatch[1], 10)}` : raw;
+    const cleanName = numMatch ? `Дом ${parseInt(numMatch[1], 10)}` : raw;
     return {
-        id: raw,
-        roomId: `${raw}_square`,
-        name: raw,
-        url: `/house/index.html?house=${encodeURIComponent(raw)}`,
+        id: cleanId,
+        roomId: `${cleanId}_square`,
+        name: cleanName,
+        url: `/house/index.html?house=${encodeURIComponent(cleanId)}`,
         builtin: false
     };
 }
@@ -464,17 +467,17 @@ function applyHouseNavVisibility(user) {
         {
             show: Boolean(house1),
             label: `🏠 ${(house1 && house1.name) || 'Дом 1'}`,
-            sel: '.quick-bar a[href="/house/index.html"], .header a[href="/house/index.html"], .nav-links a[href="/house/index.html"]'
+            sel: '.header a[href="/house/index.html"], .nav-links a[href="/house/index.html"]'
         },
         {
             show: Boolean(house2),
             label: `🏡 ${(house2 && house2.name) || 'Дом 2'}`,
-            sel: '.quick-bar a[href="/house2/index.html"], .header a[href="/house2/index.html"], .nav-links a[href="/house2/index.html"]'
+            sel: '.header a[href="/house2/index.html"], .nav-links a[href="/house2/index.html"]'
         },
         {
             show: Boolean(house3),
             label: `🏘️ ${(house3 && house3.name) || 'Дом 3'}`,
-            sel: '.quick-bar a[href="/house3/index.html"], .header a[href="/house3/index.html"], .nav-links a[href="/house3/index.html"]'
+            sel: '.header a[href="/house3/index.html"], .nav-links a[href="/house3/index.html"]'
         }
     ];
     try {
@@ -488,31 +491,11 @@ function applyHouseNavVisibility(user) {
             });
         });
 
-        // Добавляем кнопки для пользовательских домов (>3 или с именами) в quick-bar
+        // В терминале (#quick-bar) дома открываются через единую кнопку-команду "Go to",
+        // поэтому удаляем любые динамические/устаревшие чипсы домов из #quick-bar.
         const quickBar = document.getElementById('quick-bar');
         if (quickBar) {
-            quickBar.querySelectorAll('a.dynamic-house-chip').forEach(el => el.remove());
-            if (isAuthed) {
-                const anchorBefore = quickBar.querySelector('a[href="/house3/index.html"]') || quickBar.querySelector('a[href="/house/index.html"]');
-                const customHouses = bound.filter(h => !['house1', 'house2', 'house3'].includes(h.id));
-                customHouses.forEach(h => {
-                    const a = document.createElement('a');
-                    a.className = 'quick-chip dynamic-house-chip';
-                    a.href = getHouseUrlByRecord(h);
-                    a.textContent = `🏠 ${h.name}`;
-                    a.onclick = (e) => {
-                        if (typeof handleQuickNav === 'function') {
-                            return handleQuickNav(e, `go to home ${h.number || h.id}`);
-                        }
-                        return true;
-                    };
-                    if (anchorBefore && anchorBefore.parentNode === quickBar) {
-                        quickBar.insertBefore(a, anchorBefore.nextSibling);
-                    } else {
-                        quickBar.appendChild(a);
-                    }
-                });
-            }
+            quickBar.querySelectorAll('a.dynamic-house-chip, a[href="/house/index.html"], a[href="/house2/index.html"], a[href="/house3/index.html"]').forEach(el => el.remove());
         }
     } catch (e) {}
 
@@ -2164,8 +2147,8 @@ function hlDoRoomRectsOverlap(a, b) {
 function hlNormalizeRoomRect(r, idx = 0, colsPerSide = 2) {
     if (!r) return null;
     const slotIndex = Number.isInteger(r.slotIndex) ? r.slotIndex : idx;
-    const defaultW = (Number(r.w) >= 2 && Number(r.w) <= 24) ? Number(r.w) : 8;
-    const defaultH = (Number(r.h) >= 2 && Number(r.h) <= 24) ? Number(r.h) : 8;
+    const defaultW = (Number(r.w) >= 2 && Number(r.w) <= 2000) ? Number(r.w) : 8;
+    const defaultH = (Number(r.h) >= 2 && Number(r.h) <= 2000) ? Number(r.h) : 8;
     const col = Number.isInteger(r.col) ? r.col : (slotIndex % colsPerSide) * 8;
     const row = Number.isInteger(r.row) ? r.row : Math.floor(slotIndex / colsPerSide) * 8;
     return {
@@ -2180,17 +2163,72 @@ function hlNormalizeRoomRect(r, idx = 0, colsPerSide = 2) {
     };
 }
 
+function hlGetHouseMaxRoomLimit(houseOrRooms) {
+    let roomsList = [];
+    if (Array.isArray(houseOrRooms)) {
+        roomsList = houseOrRooms;
+    } else if (houseOrRooms && typeof houseOrRooms === 'object') {
+        roomsList = hlGetFlexibleRoomsForHouse(houseOrRooms) ||
+            (Array.isArray(houseOrRooms.rooms) ? houseOrRooms.rooms : []);
+    }
+    if (!Array.isArray(roomsList) || roomsList.length === 0) return 20;
+    let sumW = 0;
+    let sumH = 0;
+    let boundsW = 0;
+    let boundsH = 0;
+    roomsList.forEach(r => {
+        if (!r) return;
+        const w = Math.max(2, Number(r.w) || 8);
+        const h = Math.max(2, Number(r.h) || 8);
+        const col = Math.max(0, Number(r.col) || 0);
+        const row = Math.max(0, Number(r.row) || 0);
+        sumW += w;
+        sumH += h;
+        boundsW = Math.max(boundsW, col + w);
+        boundsH = Math.max(boundsH, row + h);
+    });
+    return Math.max(20, sumW, sumH, boundsW, boundsH);
+}
+
 function hlGetFlexibleRoomsForHouse(houseRecord, blueprint = null) {
     const bp = blueprint || (houseRecord && houseRecord.builtin ? BUILTIN_HOUSE_BLUEPRINTS[houseRecord.id] : null);
     if (houseRecord && Array.isArray(houseRecord.flexibleRooms) && houseRecord.flexibleRooms.length > 0) {
-        return houseRecord.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2));
+        const base = houseRecord.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2)).filter(Boolean);
+        const extra = Array.isArray(houseRecord.rooms) ? houseRecord.rooms : [];
+        extra.forEach((r, i) => {
+            if (!r) return;
+            const rNameLower = String(r.name || '').trim().toLowerCase();
+            const exists = base.some(b =>
+                (r.id && b.id === r.id) ||
+                (rNameLower && String(b.name || '').trim().toLowerCase() === rNameLower)
+            );
+            if (exists) return;
+            let norm = hlNormalizeRoomRect(r, base.length + i, 2);
+            if (norm && base.some(b => hlDoRoomRectsOverlap(norm, b))) {
+                const placed = hlFindFreeRoomRect(base, norm.w, norm.h);
+                if (placed && placed.ok) {
+                    norm = { ...norm, col: placed.rect.col, row: placed.rect.row, w: placed.rect.w, h: placed.rect.h };
+                }
+            }
+            if (norm) base.push(norm);
+        });
+        return base;
     }
     if (bp && Array.isArray(bp.flexibleRooms) && bp.flexibleRooms.length > 0) {
         const extra = (houseRecord && Array.isArray(houseRecord.rooms)) ? houseRecord.rooms : [];
         const base = bp.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2));
         extra.forEach((r, i) => {
-            if (!base.some(b => b.id === r.id || String(b.name).toLowerCase() === String(r.name || '').toLowerCase())) {
-                base.push(hlNormalizeRoomRect(r, base.length + i, 2));
+            if (!r) return;
+            const rNameLower = String(r.name || '').trim().toLowerCase();
+            if (!base.some(b => b.id === r.id || (rNameLower && String(b.name || '').trim().toLowerCase() === rNameLower))) {
+                let norm = hlNormalizeRoomRect(r, base.length + i, 2);
+                if (norm && base.some(b => hlDoRoomRectsOverlap(norm, b))) {
+                    const placed = hlFindFreeRoomRect(base, norm.w, norm.h);
+                    if (placed && placed.ok) {
+                        norm = { ...norm, col: placed.rect.col, row: placed.rect.row, w: placed.rect.w, h: placed.rect.h };
+                    }
+                }
+                if (norm) base.push(norm);
             }
         });
         return base;
@@ -2204,8 +2242,9 @@ function hlGetFlexibleRoomsForHouse(houseRecord, blueprint = null) {
 
 function hlFindFreeRoomRect(existingRooms, w, h, preferredCol = null, preferredRow = null) {
     const rooms = Array.isArray(existingRooms) ? existingRooms : [];
-    const rw = Math.max(2, Math.min(20, Number(w) || 6));
-    const rh = Math.max(2, Math.min(20, Number(h) || 6));
+    const maxDim = hlGetHouseMaxRoomLimit(rooms);
+    const rw = Math.max(2, Math.min(maxDim, Number(w) || 6));
+    const rh = Math.max(2, Math.min(maxDim, Number(h) || 6));
 
     if (Number.isInteger(preferredCol) && Number.isInteger(preferredRow)) {
         if (preferredCol < 0 || preferredRow < 0) {
@@ -2636,6 +2675,7 @@ window.UserHousesSync = {
     parseMakeSizeArgs,
     inferBuiltinThingType,
     getGridGeometry: getRoomsForHouseGridGeometry,
+    getHouseMaxRoomLimit: hlGetHouseMaxRoomLimit,
     addHouse: async (user, houseRef) => {
         if (!user || user.isGuest || !user.id || user.id === 'guest') {
             throw new Error('Требуется авторизация через Google (`login`).');
@@ -2714,15 +2754,54 @@ window.UserHousesSync = {
             throw new Error(`Дом "${houseRef}" не найден в вашем аккаунте. Сначала создайте его: \`Add house\` ➔ \`${houseRef}\`.`);
         }
         if (!Array.isArray(house.rooms)) house.rooms = [];
-        const existingFlex = hlGetFlexibleRoomsForHouse(house) || [];
-        const dup = existingFlex.find(r => String(r.name || '').toLowerCase() === cleanRoom.toLowerCase()) ||
-            house.rooms.find(r => String(r.name || '').toLowerCase() === cleanRoom.toLowerCase());
+        const bp = house.builtin ? BUILTIN_HOUSE_BLUEPRINTS[house.id] : null;
+        const liveRoom = hlLoadHeadlessHouseRoom(user, house);
+        let existingFlex = (liveRoom && Array.isArray(liveRoom.flexibleRooms) && liveRoom.flexibleRooms.length > 0)
+            ? liveRoom.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2)).filter(Boolean)
+            : (hlGetFlexibleRoomsForHouse(house, bp) || []);
+        if (existingFlex.length === 0 && house.builtin) {
+            const builtinLabels = { kitchen: 'Кухня', hall: 'Зал', room: 'Комната', corridor: 'Коридор' };
+            const builtinIcons = { kitchen: '🍳', hall: '🛋️', room: '🛏️', corridor: '🚶' };
+            const ql = hlResolveQuadrantLayout(
+                (liveRoom && liveRoom.quadrantLayout) || house.quadrantLayout || (bp && bp.quadrantLayout),
+                bp && bp.quadrantLayout
+            );
+            existingFlex = ['kitchen', 'hall', 'room', 'corridor'].map((key, idx) => {
+                const coords = ql[key] || [idx % 2, Math.floor(idx / 2)];
+                return {
+                    id: key,
+                    name: builtinLabels[key] || key,
+                    slotIndex: coords[1] * 2 + coords[0],
+                    col: coords[0] * 8,
+                    row: coords[1] * 8,
+                    w: 8,
+                    h: 8,
+                    tagIcon: builtinIcons[key] || '🚪'
+                };
+            });
+        }
+        const dup = existingFlex.find(r => String(r.name || '').trim().toLowerCase() === cleanRoom.toLowerCase()) ||
+            house.rooms.find(r => String(r.name || '').trim().toLowerCase() === cleanRoom.toLowerCase());
         if (dup) {
             throw new Error(`Комната "${dup.name}" уже есть в "${house.name}".`);
         }
 
-        const rw = (opts && Number(opts.w) >= 2 && Number(opts.w) <= 20) ? Number(opts.w) : 6;
-        const rh = (opts && Number(opts.h) >= 2 && Number(opts.h) <= 20) ? Number(opts.h) : 6;
+        const maxDim = hlGetHouseMaxRoomLimit(existingFlex);
+        const hasExplicitW = opts && opts.w !== undefined && opts.w !== null;
+        const hasExplicitH = opts && opts.h !== undefined && opts.h !== null;
+        if (hasExplicitW || hasExplicitH) {
+            const reqW = hasExplicitW ? Number(opts.w) : 6;
+            const reqH = hasExplicitH ? Number(opts.h) : 6;
+            if (!Number.isInteger(reqW) || !Number.isInteger(reqH) || reqW < 2 || reqH < 2) {
+                throw new Error('⚠️ Минимальный размер комнаты — 2×2 (например: `8x6`).');
+            }
+            if (reqW > maxDim || reqH > maxDim) {
+                throw new Error(`⚠️ Размер комнаты ${reqW}×${reqH} превышает текущий предел для "${house.name}" (до ${maxDim}×${maxDim} — зависит от суммы и размеров комнат).`);
+            }
+        }
+
+        const rw = (opts && Number(opts.w) >= 2 && Number(opts.w) <= maxDim) ? Number(opts.w) : 6;
+        const rh = (opts && Number(opts.h) >= 2 && Number(opts.h) <= maxDim) ? Number(opts.h) : 6;
         const prefCol = (opts && Number.isInteger(opts.col)) ? opts.col : null;
         const prefRow = (opts && Number.isInteger(opts.row)) ? opts.row : null;
 
@@ -2731,32 +2810,369 @@ window.UserHousesSync = {
             throw new Error(placement.error || 'Не удалось разместить комнату без наезда на другие.');
         }
 
+        const nowTs = Date.now();
+        const nowIso = new Date(nowTs).toISOString();
         const slotIndex = existingFlex.length;
         const roomSlug = cleanRoom.toLowerCase().replace(/[^a-z0-9а-яєіїё]+/gi, '_').replace(/^_+|_+$/g, '') || `r_${slotIndex + 1}`;
+        const existingIds = new Set([
+            ...existingFlex.map(r => String(r.id || '')),
+            ...house.rooms.map(r => String(r.id || ''))
+        ]);
+        let newRoomId = `room_${roomSlug}_${slotIndex + 1}`;
+        if (existingIds.has(newRoomId)) {
+            let suffix = slotIndex + 2;
+            while (existingIds.has(`room_${roomSlug}_${suffix}`)) suffix++;
+            newRoomId = `room_${roomSlug}_${suffix}`;
+        }
+
         const newRoom = {
-            id: `room_${roomSlug}_${slotIndex + 1}`,
+            id: newRoomId,
             name: cleanRoom,
             slotIndex,
             col: placement.rect.col,
             row: placement.rect.row,
             w: placement.rect.w,
             h: placement.rect.h,
-            createdAt: new Date().toISOString()
+            createdAt: nowIso
         };
-        if (house.builtin && Array.isArray(house.flexibleRooms) && house.flexibleRooms.length > 0) {
-            house.flexibleRooms.push({ ...newRoom });
-        } else if (house.builtin) {
-            const bp = BUILTIN_HOUSE_BLUEPRINTS[house.id];
-            if (bp && Array.isArray(bp.flexibleRooms)) {
-                house.flexibleRooms = [...bp.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2)), { ...newRoom }];
+
+        const nextFlexList = [...existingFlex.map(r => ({ ...r })), { ...newRoom }];
+        house.flexibleRooms = nextFlexList.map(r => ({ ...r }));
+
+        if (!house.builtin) {
+            nextFlexList.forEach(fr => {
+                const frNameLower = String(fr.name || '').trim().toLowerCase();
+                const hr = house.rooms.find(r =>
+                    r.id === fr.id ||
+                    (frNameLower && String(r.name || '').trim().toLowerCase() === frNameLower)
+                );
+                if (hr) {
+                    hr.id = fr.id;
+                    hr.col = fr.col;
+                    hr.row = fr.row;
+                    hr.w = fr.w;
+                    hr.h = fr.h;
+                    hr.slotIndex = fr.slotIndex;
+                } else {
+                    house.rooms.push({ ...fr });
+                }
+            });
+        } else {
+            house.rooms.push({ ...newRoom });
+        }
+
+        const roomForLayout = liveRoom || hlLoadHeadlessHouseRoom(user, house);
+        if (roomForLayout) {
+            roomForLayout.flexibleRooms = nextFlexList.map(r => ({ ...r }));
+            roomForLayout.quadrants = true;
+            if (!house.builtin) roomForLayout.dynamicRooms = house.rooms;
+            roomForLayout.gridW = Math.max(8, ...nextFlexList.map(r => r.col + r.w));
+            roomForLayout.gridH = Math.max(8, ...nextFlexList.map(r => r.row + r.h));
+            roomForLayout.colsPerSide = Math.max(2, Math.ceil(roomForLayout.gridW / 8));
+            roomForLayout.rowsPerSide = Math.max(2, Math.ceil(roomForLayout.gridH / 8));
+        }
+
+        state.ts = nowTs;
+        state.updatedAt = nowIso;
+        saveUserHousesStateLocal(user, state);
+        const cloudOk = await syncUserHousesToDb(user, state);
+        const persisted = roomForLayout ? await hlPersistRoomLayout(user, house, roomForLayout, { asyncCloud: false, customTs: nowTs }) : { synced: true };
+        return { house, room: newRoom, synced: Boolean(cloudOk && persisted.synced) };
+    },
+    copyRoom: async (user, houseRef, sourceRoomRef, newRoomName, liveRoom = null) => {
+        if (!user || user.isGuest || !user.id || user.id === 'guest') {
+            throw new Error('Требуется авторизация через Google (`login`).');
+        }
+        const cleanSrcRef = String(sourceRoomRef || '').trim();
+        const cleanNewName = String(newRoomName || '').trim();
+        if (!cleanSrcRef) throw new Error('Укажите название исходной комнаты.');
+        if (!cleanNewName) throw new Error('Укажите название новой комнаты.');
+
+        const state = loadUserHousesState(user) || buildDefaultUserHousesState(user);
+        const house = findUserHouseByRef(state.houses, houseRef);
+        if (!house) {
+            throw new Error(`Дом "${houseRef}" не найден в вашем аккаунте.`);
+        }
+
+        const room = liveRoom || hlLoadHeadlessHouseRoom(user, house);
+        if (!room) {
+            throw new Error(`Не удалось загрузить расстановку дома "${house.name}".`);
+        }
+
+        const bp = house.builtin ? BUILTIN_HOUSE_BLUEPRINTS[house.id] : null;
+        let flexList = (Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0)
+            ? room.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2))
+            : hlGetFlexibleRoomsForHouse(house, bp);
+
+        if (!flexList || flexList.length === 0) {
+            if (house.builtin) {
+                const builtinLabels = { kitchen: 'Кухня', hall: 'Зал', room: 'Комната', corridor: 'Коридор' };
+                const builtinIcons = { kitchen: '🍳', hall: '🛋️', room: '🛏️', corridor: '🚶' };
+                const ql = hlResolveQuadrantLayout(
+                    (liveRoom && liveRoom.quadrantLayout) || room.quadrantLayout || house.quadrantLayout || (bp && bp.quadrantLayout),
+                    bp && bp.quadrantLayout
+                );
+                flexList = ['kitchen', 'hall', 'room', 'corridor'].map((key, idx) => {
+                    const coords = ql[key] || [idx % 2, Math.floor(idx / 2)];
+                    return {
+                        id: key,
+                        name: builtinLabels[key] || key,
+                        slotIndex: coords[1] * 2 + coords[0],
+                        col: coords[0] * 8,
+                        row: coords[1] * 8,
+                        w: 8,
+                        h: 8,
+                        tagIcon: builtinIcons[key] || '🚪'
+                    };
+                });
+            } else {
+                throw new Error(`В доме "${house.name}" пока нет комнат для копирования.`);
             }
         }
-        house.rooms.push(newRoom);
-        state.ts = Date.now();
-        state.updatedAt = new Date(state.ts).toISOString();
+
+        const sourceRoom = findRoomInHouseRecord({ ...house, flexibleRooms: flexList }, cleanSrcRef);
+        if (!sourceRoom) {
+            throw new Error(`Комната "${cleanSrcRef}" не найдена в "${house.name}".`);
+        }
+
+        const srcRect = flexList.find(r =>
+            r.id === sourceRoom.id ||
+            String(r.name || '').toLowerCase() === String(sourceRoom.name || '').toLowerCase()
+        ) || hlNormalizeRoomRect(sourceRoom, 0, 2);
+
+        if (!Array.isArray(house.rooms)) house.rooms = [];
+        const dup = flexList.find(r => String(r.name || '').trim().toLowerCase() === cleanNewName.toLowerCase()) ||
+            house.rooms.find(r => String(r.name || '').trim().toLowerCase() === cleanNewName.toLowerCase());
+        if (dup) {
+            throw new Error(`Комната "${dup.name}" уже есть в "${house.name}".`);
+        }
+
+        const rw = Math.max(2, Number(srcRect.w) || 6);
+        const rh = Math.max(2, Number(srcRect.h) || 6);
+        let destCol = srcRect.col + rw;
+        let destRow = srcRect.row;
+        const rightCand = { col: destCol, row: destRow, w: rw, h: rh };
+        if (flexList.some(other => hlDoRoomRectsOverlap(rightCand, other))) {
+            let foundRightOnSameRow = false;
+            const maxScanX = Math.max(destCol + rw + 2, ...flexList.map(r => r.col + r.w)) + 2;
+            for (let c = destCol + 1; c <= maxScanX; c++) {
+                const cand = { col: c, row: destRow, w: rw, h: rh };
+                if (!flexList.some(other => hlDoRoomRectsOverlap(cand, other))) {
+                    destCol = c;
+                    foundRightOnSameRow = true;
+                    break;
+                }
+            }
+            if (!foundRightOnSameRow) {
+                const fallback = hlFindFreeRoomRect(flexList, rw, rh);
+                if (!fallback.ok) {
+                    throw new Error(fallback.error || 'Не удалось найти свободное место для копии комнаты.');
+                }
+                destCol = fallback.rect.col;
+                destRow = fallback.rect.row;
+            }
+        }
+
+        const nowTs = Date.now();
+        const nowIso = new Date(nowTs).toISOString();
+        const roomSlug = cleanNewName.toLowerCase().replace(/[^a-z0-9а-яєіїё]+/gi, '_').replace(/^_+|_+$/g, '') || `room_${flexList.length + 1}`;
+        const existingRoomIds = new Set(flexList.map(r => String(r.id || '')));
+        let newRoomId = `room_${roomSlug}`;
+        if (existingRoomIds.has(newRoomId)) {
+            let suffix = flexList.length + 1;
+            while (existingRoomIds.has(`room_${roomSlug}_${suffix}`)) suffix++;
+            newRoomId = `room_${roomSlug}_${suffix}`;
+        }
+
+        const newRoom = {
+            id: newRoomId,
+            name: cleanNewName,
+            slotIndex: flexList.length,
+            col: destCol,
+            row: destRow,
+            w: rw,
+            h: rh,
+            ...(srcRect.tagIcon ? { tagIcon: srcRect.tagIcon } : {}),
+            createdAt: nowIso
+        };
+
+        flexList.push(newRoom);
+        if (house.builtin || (Array.isArray(house.flexibleRooms) && house.flexibleRooms.length > 0)) {
+            house.flexibleRooms = flexList.map(r => ({ ...r }));
+        }
+        if (!house.builtin) {
+            flexList.forEach(fr => {
+                const hr = house.rooms.find(r => r.id === fr.id);
+                if (hr) {
+                    hr.col = fr.col;
+                    hr.row = fr.row;
+                    hr.w = fr.w;
+                    hr.h = fr.h;
+                    hr.slotIndex = fr.slotIndex;
+                } else {
+                    house.rooms.push({ ...fr });
+                }
+            });
+        } else {
+            house.rooms.push({ ...newRoom });
+        }
+
+        const dx = destCol - srcRect.col;
+        const dy = destRow - srcRect.row;
+        const isInsideSrcRect = (obj) => {
+            const c = Number(obj.col) || 0;
+            const r = Number(obj.row) || 0;
+            const ow = Number(obj.w) || 1;
+            const oh = Number(obj.h) || 1;
+            const cx = c + ow * 0.5;
+            const cy = r + oh * 0.5;
+            return (cx >= srcRect.col && cy >= srcRect.row && cx < srcRect.col + srcRect.w && cy < srcRect.row + srcRect.h) ||
+                (c >= srcRect.col && r >= srcRect.row && c < srcRect.col + srcRect.w && r < srcRect.row + srcRect.h);
+        };
+
+        if (!Array.isArray(house.things)) house.things = [];
+        if (!Array.isArray(room.items)) room.items = [];
+
+        room.flexibleRooms = flexList.map(r => ({ ...r }));
+        room.quadrants = true;
+        if (!house.builtin) room.dynamicRooms = house.rooms;
+        room.gridW = Math.max(8, ...flexList.map(r => r.col + r.w));
+        room.gridH = Math.max(8, ...flexList.map(r => r.row + r.h));
+        room.colsPerSide = Math.max(2, Math.ceil(room.gridW / 8));
+        room.rowsPerSide = Math.max(2, Math.ceil(room.gridH / 8));
+
+        const existingItemIds = new Set([
+            ...room.items.map(it => String(it.id || '')),
+            ...house.things.map(t => String(t.id || ''))
+        ]);
+        const thingById = new Map(house.things.map(t => [String(t.id || ''), t]));
+
+        const sourceItems = [];
+        const matchedSourceIds = new Set();
+        room.items.forEach(it => {
+            if (isInsideSrcRect(it)) {
+                sourceItems.push(it);
+                matchedSourceIds.add(String(it.id || ''));
+            }
+        });
+        house.things.forEach(t => {
+            if (!matchedSourceIds.has(String(t.id || '')) && isInsideSrcRect(t)) {
+                const bw = Number(t.w) || 2;
+                const bh = Number(t.h) || 2;
+                const rot = hlNormalizeRotationDeg(t.rot || 0);
+                const dims = hlGetRotatedDimensions(bw, bh, rot);
+                sourceItems.push({
+                    id: t.id,
+                    isUserThing: true,
+                    thingType: t.type || inferBuiltinThingType(t.id),
+                    name: t.name,
+                    label: t.label || t.name,
+                    color: t.color || null,
+                    shape: t.shape || 'rect',
+                    doors: t.doors,
+                    curtainState: t.curtainState,
+                    queueId: Number(t.queueId) || 0,
+                    baseW: bw,
+                    baseH: bh,
+                    w: dims.w,
+                    h: dims.h,
+                    rot,
+                    hidden: Boolean(t.hidden),
+                    col: Number(t.col) || 0,
+                    row: Number(t.row) || 0
+                });
+            }
+        });
+
+        let copySeq = 1;
+        const copiedThings = [];
+        sourceItems.forEach(srcIt => {
+            const origThing = thingById.get(String(srcIt.id || ''));
+            const baseId = String(srcIt.id || 'thing').replace(/_copy_\d+(?:_[a-z0-9]+)?$/i, '');
+            let copyId = `${baseId}_copy_${nowTs.toString(36)}_${copySeq++}`;
+            while (existingItemIds.has(copyId)) {
+                copyId = `${baseId}_copy_${nowTs.toString(36)}_${copySeq++}`;
+            }
+            existingItemIds.add(copyId);
+
+            const rot = hlNormalizeRotationDeg(srcIt.rot || (origThing && origThing.rot) || 0);
+            const baseW = Number(srcIt.baseW) || (origThing && Number(origThing.w)) || Number(srcIt.w) || 2;
+            const baseH = Number(srcIt.baseH) || (origThing && Number(origThing.h)) || Number(srcIt.h) || 2;
+            const dims = hlGetRotatedDimensions(baseW, baseH, rot);
+            const newCol = (Number(srcIt.col) || 0) + dx;
+            const newRow = (Number(srcIt.row) || 0) + dy;
+            const thingType = srcIt.thingType || (origThing && origThing.type) || inferBuiltinThingType(srcIt.id);
+            const displayName = (origThing && origThing.name) || srcIt.name || srcIt.label || hlGetItemLabel(srcIt) || srcIt.id;
+            const displayLabel = srcIt.label || (origThing && origThing.label) || displayName;
+            const queueId = Number(srcIt.queueId !== undefined ? srcIt.queueId : (origThing && origThing.queueId)) || 0;
+            const color = srcIt.color || (origThing && origThing.color) || null;
+            const shape = srcIt.shape || (origThing && origThing.shape) || 'rect';
+            const doors = srcIt.doors || (origThing && origThing.doors) || undefined;
+            const curtainState = srcIt.curtainState || (origThing && origThing.curtainState) || undefined;
+            const hidden = Boolean(srcIt.hidden || (origThing && origThing.hidden));
+
+            const newThing = {
+                id: copyId,
+                type: thingType,
+                name: displayName,
+                label: displayLabel,
+                roomId: newRoom.id,
+                roomName: newRoom.name,
+                slotIndex: newRoom.slotIndex,
+                queueId,
+                w: baseW,
+                h: baseH,
+                rot,
+                ...(hidden ? { hidden: true } : {}),
+                ...(color ? { color } : {}),
+                ...(shape && shape !== 'rect' ? { shape } : {}),
+                ...(doors ? { doors } : {}),
+                ...(curtainState ? { curtainState } : {}),
+                col: newCol,
+                row: newRow,
+                createdAt: nowIso
+            };
+            house.things.push(newThing);
+            copiedThings.push(newThing);
+
+            room.items.push({
+                id: copyId,
+                isUserThing: true,
+                thingType,
+                name: displayName,
+                label: displayLabel,
+                color,
+                shape,
+                ...(doors ? { doors } : {}),
+                ...(curtainState ? { curtainState } : {}),
+                customStyled: Boolean(srcIt.customStyled || color || (shape && shape !== 'rect') || curtainState || baseW !== dims.w || baseH !== dims.h),
+                queueId,
+                baseW,
+                baseH,
+                w: dims.w,
+                h: dims.h,
+                rot,
+                hidden,
+                col: newCol,
+                row: newRow,
+                room
+            });
+        });
+
+        state.ts = nowTs;
+        state.updatedAt = nowIso;
         saveUserHousesStateLocal(user, state);
-        const synced = await syncUserHousesToDb(user, state);
-        return { house, room: newRoom, synced };
+        const cloudOk = await syncUserHousesToDb(user, state);
+        const persisted = await hlPersistRoomLayout(user, house, room, { asyncCloud: false, customTs: nowTs });
+        return {
+            house,
+            sourceRoom: srcRect,
+            newRoom,
+            room,
+            copiedItemsCount: copiedThings.length,
+            copiedThings,
+            synced: Boolean(cloudOk && persisted.synced)
+        };
     },
     moveRoom: async (user, houseRef, roomRef, targetCol, targetRow, liveRoom = null) => {
         if (!user || user.isGuest || !user.id || user.id === 'guest') {
@@ -2790,19 +3206,23 @@ window.UserHousesSync = {
         const dy = targetRow - curRect.row;
         const room = liveRoom || hlLoadHeadlessHouseRoom(user, house);
         flexList[idx] = nextRect;
-        if (house.builtin) {
-            house.flexibleRooms = flexList;
+        if (house.builtin || (Array.isArray(house.flexibleRooms) && house.flexibleRooms.length > 0)) {
+            house.flexibleRooms = flexList.map(r => ({ ...r }));
         }
         if (Array.isArray(house.rooms)) {
             const hr = house.rooms.find(r => r.id === curRect.id || String(r.name).toLowerCase() === String(curRect.name).toLowerCase());
             if (hr) { hr.col = targetCol; hr.row = targetRow; hr.w = curRect.w; hr.h = curRect.h; }
         }
         if (room) {
-            room.flexibleRooms = flexList;
+            room.flexibleRooms = flexList.map(r => ({ ...r }));
             room.items.forEach(it => {
                 const c = Number(it.col) || 0;
                 const r = Number(it.row) || 0;
-                if (c >= curRect.col && r >= curRect.row && c < curRect.col + curRect.w && r < curRect.row + curRect.h) {
+                const cx = c + (Number(it.w) || 1) * 0.5;
+                const cy = r + (Number(it.h) || 1) * 0.5;
+                const inside = (cx >= curRect.col && cy >= curRect.row && cx < curRect.col + curRect.w && cy < curRect.row + curRect.h) ||
+                    (c >= curRect.col && r >= curRect.row && c < curRect.col + curRect.w && r < curRect.row + curRect.h);
+                if (inside) {
                     it.col = c + dx;
                     it.row = r + dy;
                 }
@@ -2811,14 +3231,22 @@ window.UserHousesSync = {
             const maxR = Math.max(8, ...flexList.map(x => x.row + x.h));
             room.gridW = maxC;
             room.gridH = maxR;
+            room.colsPerSide = Math.max(2, Math.ceil(maxC / 8));
+            room.rowsPerSide = Math.max(2, Math.ceil(maxR / 8));
         }
         if (Array.isArray(house.things)) {
             house.things.forEach(t => {
                 const c = Number(t.col) || 0;
                 const r = Number(t.row) || 0;
-                if (t.roomId === curRect.id || (c >= curRect.col && r >= curRect.row && c < curRect.col + curRect.w && r < curRect.row + curRect.h)) {
+                const cx = c + (Number(t.w) || 1) * 0.5;
+                const cy = r + (Number(t.h) || 1) * 0.5;
+                const inside = (cx >= curRect.col && cy >= curRect.row && cx < curRect.col + curRect.w && cy < curRect.row + curRect.h) ||
+                    (c >= curRect.col && r >= curRect.row && c < curRect.col + curRect.w && r < curRect.row + curRect.h);
+                if (inside) {
                     t.col = c + dx;
                     t.row = r + dy;
+                    t.roomId = curRect.id;
+                    t.roomName = curRect.name;
                 }
             });
         }
@@ -2835,8 +3263,8 @@ window.UserHousesSync = {
         if (!user || user.isGuest || !user.id || user.id === 'guest') {
             throw new Error('Требуется авторизация через Google (`login`).');
         }
-        if (!Number.isInteger(newW) || !Number.isInteger(newH) || newW < 2 || newH < 2 || newW > 20 || newH > 20) {
-            throw new Error('⚠️ Размер комнаты должен быть от 2×2 до 20×20 (например: `8x6`).');
+        if (!Number.isInteger(newW) || !Number.isInteger(newH) || newW < 2 || newH < 2) {
+            throw new Error('⚠️ Минимальный размер комнаты — 2×2 (например: `8x6`).');
         }
         const state = loadUserHousesState(user) || buildDefaultUserHousesState(user);
         const house = findUserHouseByRef(state.houses, houseRef);
@@ -2846,6 +3274,10 @@ window.UserHousesSync = {
         let flexList = hlGetFlexibleRoomsForHouse(house, bp);
         if (!flexList || flexList.length === 0) {
             throw new Error(`В доме "${house.name}" нет комнат для изменения размера.`);
+        }
+        const maxDim = hlGetHouseMaxRoomLimit(flexList);
+        if (newW > maxDim || newH > maxDim) {
+            throw new Error(`⚠️ Размер ${newW}×${newH} превышает текущий предел для "${house.name}" (до ${maxDim}×${maxDim} — зависит от суммы и размеров комнат).`);
         }
         const targetRoom = findRoomInHouseRecord({ ...house, flexibleRooms: flexList }, roomRef);
         if (!targetRoom) throw new Error(`Комната "${roomRef}" не найдена в "${house.name}".`);
@@ -2860,19 +3292,21 @@ window.UserHousesSync = {
 
         const room = liveRoom || hlLoadHeadlessHouseRoom(user, house);
         flexList[idx] = nextRect;
-        if (house.builtin) {
-            house.flexibleRooms = flexList;
+        if (house.builtin || (Array.isArray(house.flexibleRooms) && house.flexibleRooms.length > 0)) {
+            house.flexibleRooms = flexList.map(r => ({ ...r }));
         }
         if (Array.isArray(house.rooms)) {
             const hr = house.rooms.find(r => r.id === curRect.id || String(r.name).toLowerCase() === String(curRect.name).toLowerCase());
             if (hr) { hr.col = curRect.col; hr.row = curRect.row; hr.w = newW; hr.h = newH; }
         }
         if (room) {
-            room.flexibleRooms = flexList;
+            room.flexibleRooms = flexList.map(r => ({ ...r }));
             const maxC = Math.max(8, ...flexList.map(x => x.col + x.w));
             const maxR = Math.max(8, ...flexList.map(x => x.row + x.h));
             room.gridW = maxC;
             room.gridH = maxR;
+            room.colsPerSide = Math.max(2, Math.ceil(maxC / 8));
+            room.rowsPerSide = Math.max(2, Math.ceil(maxR / 8));
             // Проверяем, не вылезли ли предметы внутри этой комнаты за новые границы
             const insideItems = room.items.filter(it => !it.hidden && it.col >= curRect.col && it.row >= curRect.row && it.col < curRect.col + curRect.w && it.row < curRect.row + curRect.h);
             const others = room.items.filter(it => !it.hidden && !insideItems.includes(it));
@@ -3353,13 +3787,13 @@ window.UserHousesSync = {
         if (!user || user.isGuest || !user.id || user.id === 'guest') {
             throw new Error('Требуется авторизация через Google (`login`).');
         }
-        if (!isAdminUser(user)) {
-            throw new Error('🔒 Смена комнат местами (позиционирование дома) — привилегия администраторов.');
-        }
         const state = loadUserHousesState(user) || buildDefaultUserHousesState(user);
         const house = findUserHouseByRef(state.houses, houseRef);
         if (!house) {
             throw new Error(`Дом "${houseRef}" не найден в вашем аккаунте.`);
+        }
+        if (house.builtin && !isAdminUser(user)) {
+            throw new Error('🔒 Смена комнат местами в системном доме — привилегия администраторов.');
         }
         if (house.isReady || house.ready || house.locked) {
             throw new Error(`🔒 Дом "${house.name}" уже готов — менять комнаты местами больше нельзя.`);
@@ -3532,14 +3966,16 @@ window.UserHousesSync = {
         flexList[idxA].row = rectB.row;
         flexList[idxB].col = rectA.col;
         flexList[idxB].row = rectA.row;
-        if (house.builtin) house.flexibleRooms = flexList;
+        if (house.builtin || (Array.isArray(house.flexibleRooms) && house.flexibleRooms.length > 0)) {
+            house.flexibleRooms = flexList.map(r => ({ ...r }));
+        }
         if (Array.isArray(house.rooms)) {
             const ha = house.rooms.find(r => r.id === rectA.id);
             const hb = house.rooms.find(r => r.id === rectB.id);
             if (ha) { ha.col = rectB.col; ha.row = rectB.row; ha.slotIndex = rectB.slotIndex; }
             if (hb) { hb.col = rectA.col; hb.row = rectA.row; hb.slotIndex = rectA.slotIndex; }
         }
-        if (room) room.flexibleRooms = flexList;
+        if (room) room.flexibleRooms = flexList.map(r => ({ ...r }));
 
         state.ts = nowTs;
         state.updatedAt = nowIso;
@@ -3644,14 +4080,18 @@ window.UserHousesSync = {
                 targetRoomH = roomW;
                 flexList[flexIdx].w = targetRoomW;
                 flexList[flexIdx].h = targetRoomH;
-                if (house.builtin) house.flexibleRooms = flexList;
+                if (house.builtin || (Array.isArray(house.flexibleRooms) && house.flexibleRooms.length > 0)) {
+                    house.flexibleRooms = flexList.map(r => ({ ...r }));
+                }
                 if (Array.isArray(house.rooms)) {
                     const hr = house.rooms.find(r => r.id === flexList[flexIdx].id);
                     if (hr) { hr.w = targetRoomW; hr.h = targetRoomH; }
                 }
-                room.flexibleRooms = flexList;
+                room.flexibleRooms = flexList.map(r => ({ ...r }));
                 room.gridW = Math.max(8, ...flexList.map(r => r.col + r.w));
                 room.gridH = Math.max(8, ...flexList.map(r => r.row + r.h));
+                room.colsPerSide = Math.max(2, Math.ceil(room.gridW / 8));
+                room.rowsPerSide = Math.max(2, Math.ceil(room.gridH / 8));
             }
         }
 
@@ -3714,6 +4154,239 @@ window.UserHousesSync = {
             deltaDeg,
             rotatedCount,
             synced
+        };
+    },
+    applyRoomsLayout: async (user, houseRef, nextRoomsList, liveRoom = null) => {
+        if (!user || user.isGuest || !user.id || user.id === 'guest') {
+            throw new Error('Требуется авторизация через Google (`login`).');
+        }
+        if (!Array.isArray(nextRoomsList) || nextRoomsList.length === 0) {
+            throw new Error('⚠️ Список комнат пуст.');
+        }
+        const state = loadUserHousesState(user) || buildDefaultUserHousesState(user);
+        const house = findUserHouseByRef(state.houses, houseRef);
+        if (!house) {
+            throw new Error(`Дом "${houseRef}" не найден в вашем аккаунте.`);
+        }
+        if (house.builtin && !isAdminUser(user)) {
+            throw new Error('🔒 Изменение планировки системного дома доступно только администраторам.');
+        }
+        if (house.isReady || house.ready || house.locked) {
+            throw new Error(`🔒 Дом "${house.name}" уже готов — менять расположение комнат больше нельзя.`);
+        }
+
+        const room = liveRoom || hlLoadHeadlessHouseRoom(user, house);
+        if (!room) {
+            throw new Error(`Не удалось загрузить расстановку дома "${house.name}".`);
+        }
+
+        const bp = house.builtin ? BUILTIN_HOUSE_BLUEPRINTS[house.id] : null;
+        const builtinLabels = { kitchen: 'Кухня', hall: 'Зал', room: 'Комната', corridor: 'Коридор' };
+        const builtinIcons = { kitchen: '🍳', hall: '🛋️', room: '🛏️', corridor: '🚶' };
+
+        let oldRooms = (Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0)
+            ? room.flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2))
+            : hlGetFlexibleRoomsForHouse(house, bp);
+
+        if (!oldRooms || oldRooms.length === 0) {
+            const ql = hlResolveQuadrantLayout(
+                (liveRoom && liveRoom.quadrantLayout) || room.quadrantLayout || house.quadrantLayout || (bp && bp.quadrantLayout),
+                bp && bp.quadrantLayout
+            );
+            oldRooms = ['kitchen', 'hall', 'room', 'corridor'].map((key, idx) => {
+                const coords = ql[key] || [idx % 2, Math.floor(idx / 2)];
+                return {
+                    id: key,
+                    name: builtinLabels[key] || key,
+                    slotIndex: coords[1] * 2 + coords[0],
+                    col: coords[0] * 8,
+                    row: coords[1] * 8,
+                    w: 8,
+                    h: 8,
+                    tagIcon: builtinIcons[key] || '🚪'
+                };
+            });
+        }
+
+        const oldById = new Map();
+        oldRooms.forEach(r => oldById.set(String(r.id), r));
+
+        const rawNext = nextRoomsList.map((r, i) => {
+            const prev = oldById.get(String(r.id)) || oldRooms[i] || {};
+            return {
+                id: r.id || prev.id || `room_${i + 1}`,
+                name: r.name || prev.name || `Комната ${i + 1}`,
+                slotIndex: Number.isInteger(r.slotIndex) ? r.slotIndex : (Number.isInteger(prev.slotIndex) ? prev.slotIndex : i),
+                col: Math.round(Number(r.col)),
+                row: Math.round(Number(r.row)),
+                w: Math.max(2, Number(r.w) || Number(prev.w) || 8),
+                h: Math.max(2, Number(r.h) || Number(prev.h) || 8),
+                ...((r.tagIcon || prev.tagIcon) ? { tagIcon: r.tagIcon || prev.tagIcon } : {})
+            };
+        });
+
+        for (let i = 0; i < rawNext.length; i++) {
+            for (let j = i + 1; j < rawNext.length; j++) {
+                if (hlDoRoomRectsOverlap(rawNext[i], rawNext[j])) {
+                    throw new Error(`❌ Комнаты "${rawNext[i].name}" и "${rawNext[j].name}" пересекаются.`);
+                }
+            }
+        }
+
+        const minCol = Math.min(...rawNext.map(r => r.col));
+        const minRow = Math.min(...rawNext.map(r => r.row));
+        const shiftX = minCol !== 0 ? -minCol : 0;
+        const shiftY = minRow !== 0 ? -minRow : 0;
+
+        const normalizedNext = rawNext.map(r => ({
+            ...r,
+            col: r.col + shiftX,
+            row: r.row + shiftY
+        }));
+
+        const nextById = new Map();
+        normalizedNext.forEach(r => nextById.set(String(r.id), r));
+
+        const findOwnerOldRoom = (c, r, w, h) => {
+            const cx = c + (Number(w) || 1) * 0.5;
+            const cy = r + (Number(h) || 1) * 0.5;
+            let match = oldRooms.find(or => cx >= or.col && cy >= or.row && cx < or.col + or.w && cy < or.row + or.h);
+            if (!match) {
+                match = oldRooms.find(or => c >= or.col && r >= or.row && c < or.col + or.w && r < or.row + or.h);
+            }
+            return match || null;
+        };
+
+        // Сначала определяем владельца каждого предмета до изменения координат
+        const itemAssignments = (Array.isArray(room.items) ? room.items : []).map(item => ({
+            item,
+            owner: findOwnerOldRoom(Number(item.col) || 0, Number(item.row) || 0, item.w, item.h)
+        }));
+
+        let movedItemsCount = 0;
+        itemAssignments.forEach(({ item, owner }) => {
+            if (!owner) {
+                if (shiftX !== 0 || shiftY !== 0) {
+                    item.col = (Number(item.col) || 0) + shiftX;
+                    item.row = (Number(item.row) || 0) + shiftY;
+                    movedItemsCount++;
+                }
+                return;
+            }
+            const nextOwner = nextById.get(String(owner.id));
+            if (!nextOwner) return;
+            const dx = nextOwner.col - owner.col;
+            const dy = nextOwner.row - owner.row;
+            if (dx !== 0 || dy !== 0) {
+                item.col = (Number(item.col) || 0) + dx;
+                item.row = (Number(item.row) || 0) + dy;
+                movedItemsCount++;
+            }
+        });
+
+        const quadKeys = ['kitchen', 'hall', 'room', 'corridor'];
+        const isPure2x2Quad = Boolean(
+            house.builtin &&
+            !(bp && Array.isArray(bp.flexibleRooms) && bp.flexibleRooms.length > 0) &&
+            (!Array.isArray(house.flexibleRooms) || house.flexibleRooms.length === 0) &&
+            normalizedNext.length === 4 &&
+            normalizedNext.every(r =>
+                quadKeys.includes(String(r.id)) &&
+                r.w === 8 && r.h === 8 &&
+                (r.col === 0 || r.col === 8) &&
+                (r.row === 0 || r.row === 8)
+            )
+        );
+
+        const nextGridW = Math.max(8, ...normalizedNext.map(r => r.col + r.w));
+        const nextGridH = Math.max(8, ...normalizedNext.map(r => r.row + r.h));
+
+        if (isPure2x2Quad) {
+            const nextQl = {};
+            normalizedNext.forEach(r => {
+                nextQl[r.id] = [r.col / 8, r.row / 8];
+                r.slotIndex = (r.row / 8) * 2 + (r.col / 8);
+            });
+            house.quadrantLayout = nextQl;
+            room.quadrantLayout = nextQl;
+            room.flexibleRooms = null;
+            room.gridW = 16;
+            room.gridH = 16;
+            room.colsPerSide = 2;
+            room.rowsPerSide = 2;
+        } else {
+            normalizedNext.forEach((r, idx) => {
+                if (r.w === 8 && r.h === 8 && r.col % 8 === 0 && r.row % 8 === 0) {
+                    const cols = Math.max(2, Math.ceil(nextGridW / 8));
+                    r.slotIndex = (r.row / 8) * cols + (r.col / 8);
+                } else {
+                    r.slotIndex = idx;
+                }
+            });
+            house.flexibleRooms = normalizedNext.map(r => ({ ...r }));
+            if (Array.isArray(house.rooms)) {
+                house.rooms.forEach(hr => {
+                    const nr = nextById.get(String(hr.id)) || normalizedNext.find(x => String(x.name || '').toLowerCase() === String(hr.name || '').toLowerCase());
+                    if (nr) {
+                        hr.col = nr.col;
+                        hr.row = nr.row;
+                        hr.w = nr.w;
+                        hr.h = nr.h;
+                        hr.slotIndex = nr.slotIndex;
+                    }
+                });
+            }
+            room.flexibleRooms = normalizedNext.map(r => ({ ...r }));
+            room.quadrants = true;
+            room.gridW = nextGridW;
+            room.gridH = nextGridH;
+            room.colsPerSide = Math.max(2, Math.ceil(nextGridW / 8));
+            room.rowsPerSide = Math.max(2, Math.ceil(nextGridH / 8));
+        }
+
+        if (Array.isArray(house.things)) {
+            const itemsById = new Map();
+            (room.items || []).forEach(it => itemsById.set(String(it.id), it));
+            house.things.forEach(t => {
+                const liveIt = itemsById.get(String(t.id));
+                if (liveIt) {
+                    t.col = liveIt.col;
+                    t.row = liveIt.row;
+                } else {
+                    const owner = findOwnerOldRoom(Number(t.col) || 0, Number(t.row) || 0, t.w, t.h);
+                    const nextOwner = owner ? nextById.get(String(owner.id)) : null;
+                    if (nextOwner) {
+                        t.col = (Number(t.col) || 0) + (nextOwner.col - owner.col);
+                        t.row = (Number(t.row) || 0) + (nextOwner.row - owner.row);
+                    }
+                }
+                const tc = Number(t.col) || 0;
+                const tr = Number(t.row) || 0;
+                const tcx = tc + (Number(t.w) || 1) * 0.5;
+                const tcy = tr + (Number(t.h) || 1) * 0.5;
+                const curOwner = normalizedNext.find(nr => tcx >= nr.col && tcy >= nr.row && tcx < nr.col + nr.w && tcy < nr.row + nr.h);
+                if (curOwner) {
+                    t.roomId = curOwner.id;
+                    t.roomName = curOwner.name;
+                    t.slotIndex = curOwner.slotIndex;
+                }
+            });
+        }
+
+        const nowTs = Date.now();
+        const nowIso = new Date(nowTs).toISOString();
+        state.ts = nowTs;
+        state.updatedAt = nowIso;
+        saveUserHousesStateLocal(user, state);
+        const cloudOk = await syncUserHousesToDb(user, state);
+        const persisted = await hlPersistRoomLayout(user, house, room, { asyncCloud: false, customTs: nowTs });
+        return {
+            house,
+            room,
+            rooms: normalizedNext,
+            isPure2x2Quad,
+            movedItemsCount,
+            synced: Boolean(cloudOk && persisted.synced)
         };
     }
 };
@@ -4017,6 +4690,25 @@ function hlApplyLayoutMap(room, savedMap) {
         room.quadrantLayout = nextQl;
     }
 
+    if (Array.isArray(savedMap.__flexibleRooms) && savedMap.__flexibleRooms.length > 0) {
+        const curList = Array.isArray(room.flexibleRooms) ? room.flexibleRooms : [];
+        const curIds = new Set(curList.map(r => String(r.id || '')));
+        const savedIds = new Set(savedMap.__flexibleRooms.map(r => String(r.id || '')));
+        const sameRoomSet = curList.length === 0 || (curIds.size === savedIds.size && [...curIds].every(id => savedIds.has(id)));
+        if (sameRoomSet) {
+            const nextFlex = savedMap.__flexibleRooms.map((r, i) => hlNormalizeRoomRect(r, i, 2));
+            if (JSON.stringify(nextFlex) !== JSON.stringify(room.flexibleRooms)) {
+                changed = true;
+            }
+            room.flexibleRooms = nextFlex;
+            room.quadrants = true;
+            room.gridW = Math.max(8, ...nextFlex.map(r => r.col + r.w));
+            room.gridH = Math.max(8, ...nextFlex.map(r => r.row + r.h));
+            room.colsPerSide = Math.max(2, Math.ceil(room.gridW / 8));
+            room.rowsPerSide = Math.max(2, Math.ceil(room.gridH / 8));
+        }
+    }
+
     for (const item of room.items) {
         const candidate = savedMap[item.id];
         if (candidate && typeof candidate === 'object') {
@@ -4143,6 +4835,18 @@ function hlGetCurrentLayoutPayload(room) {
         if (item.queueId !== undefined) entry.queueId = Number(item.queueId) || 0;
         payload[item.id] = entry;
     });
+    if (room && Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0) {
+        payload.__flexibleRooms = room.flexibleRooms.map(r => ({
+            id: r.id,
+            name: r.name,
+            slotIndex: r.slotIndex,
+            col: r.col,
+            row: r.row,
+            w: r.w,
+            h: r.h,
+            ...(r.tagIcon ? { tagIcon: r.tagIcon } : {})
+        }));
+    }
     if (room && room.quadrantLayout && !room.dynamicRooms) {
         payload.__quadrantLayout = hlResolveQuadrantLayout(room.quadrantLayout);
     }
@@ -4616,6 +5320,7 @@ window.HouseLayoutEngine = {
     DOOR_WIDTH_TILES: HOUSE_DOOR_WIDTH_TILES,
     BUILTIN_HOUSE_BLUEPRINTS,
     getFlexibleRoomsForHouse: hlGetFlexibleRoomsForHouse,
+    getHouseMaxRoomLimit: hlGetHouseMaxRoomLimit,
     doRoomRectsOverlap: hlDoRoomRectsOverlap,
     findFreeRoomRect: hlFindFreeRoomRect,
     getTouchingRoomDoors: hlGetTouchingRoomDoors,
@@ -7029,7 +7734,7 @@ async function flushAllOfflineConsoleQueues() {
         await flushPendingDailyBoostClaims();
     } catch (e) {}
     try {
-        if (window.MissionsStore && typeof window.MissionsStore.trySyncSupabase === 'function') {
+        if (window.MissionsStore && window.MissionsStore.isAuthenticated && typeof window.MissionsStore.trySyncSupabase === 'function') {
             await window.MissionsStore.trySyncSupabase(false);
         }
     } catch (e) {}
@@ -7933,6 +8638,12 @@ if (typeof window !== 'undefined') {
             case 'missions_delete': {
                 if (window.MissionsStore && act.missionId && typeof window.MissionsStore.deleteMission === 'function') {
                     await window.MissionsStore.deleteMission(act.missionId);
+                }
+                break;
+            }
+            case 'missions_delete_delegated': {
+                if (window.MissionsStore && act.targetUserId && act.missionId && typeof window.MissionsStore.deleteDelegatedMissionForUser === 'function') {
+                    await window.MissionsStore.deleteDelegatedMissionForUser(act.targetUserId, act.missionId);
                 }
                 break;
             }

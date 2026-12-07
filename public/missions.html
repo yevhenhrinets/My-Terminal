@@ -695,19 +695,54 @@
             gap: 8px;
         }
 
-        /* Collapsible SQL */
+        /* Collapsible SQL (admin only) */
         .sql-box {
             margin-top: 14px;
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: 8px;
+            padding: 12px;
+            display: none;
+        }
+        .sql-box-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+        .sql-box-title {
+            font-size: 13px;
+            font-weight: 700;
+            color: var(--accent-blue);
+        }
+        .sql-box-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .sql-textarea {
+            width: 100%;
+            min-height: 260px;
+            max-height: 440px;
+            resize: vertical;
+            box-sizing: border-box;
             background: var(--code-chip-bg);
             border: 1px solid var(--border-color);
             border-radius: 6px;
             padding: 12px;
             font-family: monospace;
             font-size: 12px;
+            line-height: 1.45;
             color: var(--text-main);
-            overflow-x: auto;
             white-space: pre;
-            display: none;
+            overflow: auto;
+            outline: none;
+        }
+        .sql-textarea:focus {
+            border-color: var(--accent-blue);
         }
 
         /* Банеры статуса и ошибок Supabase */
@@ -853,13 +888,71 @@
                 margin-top: 4px;
             }
         }
+        .admin-scope-card {
+            background: linear-gradient(135deg, rgba(14, 165, 233, 0.1), rgba(56, 189, 248, 0.04));
+            border: 1px solid rgba(56, 189, 248, 0.4);
+            border-radius: 10px;
+            padding: 14px 16px;
+            margin-bottom: 18px;
+            box-shadow: var(--card-shadow);
+        }
+        .admin-scope-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            margin-top: 10px;
+        }
+        .admin-user-select, .admin-user-lookup {
+            background: var(--input-bg);
+            border: 1px solid var(--border-color);
+            color: var(--text-main);
+            border-radius: 6px;
+            padding: 8px 12px;
+            font-size: 13px;
+            outline: none;
+        }
+        .admin-user-select {
+            min-width: 240px;
+            flex: 1;
+            max-width: 420px;
+        }
+        .admin-user-lookup {
+            min-width: 200px;
+            flex: 1;
+            max-width: 300px;
+        }
+        .admin-scope-note {
+            margin-top: 8px;
+            font-size: 12px;
+            color: var(--text-muted);
+        }
+        .auth-required-banner {
+            background: rgba(245, 158, 11, 0.1);
+            border: 1px solid rgba(245, 158, 11, 0.45);
+            border-radius: 10px;
+            padding: 18px;
+            margin-bottom: 20px;
+            display: none;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: 12px;
+        }
+        .add-target-hint {
+            margin-top: 8px;
+            font-size: 12px;
+            color: var(--accent-blue);
+            font-weight: 600;
+            display: none;
+        }
     </style>
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="/api.js?v=20261202_1"></script>
-    <script src="/helpers.js?v=20261202_1"></script>
-    <script src="/localization.js?v=20261202_1"></script>
-    <script src="/missions-store.js?v=20261202_1"></script>
+    <script src="/api.js?v=20261204_1"></script>
+    <script src="/helpers.js?v=20261205_1"></script>
+    <script src="/localization.js?v=20261204_1"></script>
+    <script src="/missions-store.js?v=20261204_1"></script>
 </head>
 <body>
 
@@ -933,7 +1026,7 @@
         <div class="error-actions-row">
             <button type="button" class="btn-err-action" onclick="forceSyncSupabase()">🔄 Повторить синхронизацию</button>
             <button type="button" class="btn-err-action" onclick="runSupabasePing()">🔍 Запустить Ping-тест</button>
-            <button type="button" class="btn-err-action" onclick="toggleSqlHelp()">📋 Скрипт RLS & Grant для Supabase SQL</button>
+            <button type="button" id="btn-err-sql-schema" class="btn-err-action" style="display: none;" onclick="toggleSqlHelp()">📋 Скрипт RLS & Grant для Supabase SQL</button>
         </div>
     </div>
 
@@ -945,7 +1038,40 @@
         </div>
         <div id="diag-output-text">Выполняется диагностика...</div>
     </div>
-    <section class="add-card">
+    <!-- Баннер требования авторизации (для гостей личные поручения закрыты) -->
+    <div id="auth-required-banner" class="auth-required-banner">
+        <div>
+            <div style="font-weight: 700; font-size: 14px; color: #fbbf24; margin-bottom: 4px;">🔒 Поручения доступны только авторизованному пользователю</div>
+            <div style="font-size: 13px; color: var(--text-main);">Войдите в свой аккаунт, чтобы просматривать и создавать личные поручения. Чужие поручения полностью скрыты.</div>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="nav-btn nav-btn-primary" onclick="signInFromMissionsPage()">🔑 Войти через Google</button>
+            <a href="/terminal.html" class="nav-btn">💻 Войти в терминале</a>
+        </div>
+    </div>
+
+    <!-- Панель администратора: строго ОДИН целевой пользователь за раз -->
+    <section id="admin-delegation-card" class="admin-scope-card" style="display: none;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <div style="font-weight: 700; font-size: 14px; color: var(--accent-blue);">
+                🛡️ Режим администратора: выбор ОДНОГО пользователя
+            </div>
+            <span id="admin-scope-badge" class="header-badge">👤 Личные поручения</span>
+        </div>
+        <div class="admin-scope-row">
+            <select id="admin-target-user-select" class="admin-user-select" onchange="handleAdminSelectChange(this.value)" title="Выберите ровно одного пользователя">
+                <option value="self">👤 Мои личные поручения</option>
+            </select>
+            <input type="text" id="admin-target-user-lookup" class="admin-user-lookup" placeholder="Найти 1 пользователя (email / ник / ID)..." autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();handleAdminLookupSubmit();}">
+            <button type="button" class="btn-table-action" onclick="handleAdminLookupSubmit()">🔎 Открыть 1 пользователя</button>
+            <button type="button" class="btn-table-action" onclick="refreshAdminUsersList()">🔄 Обновить список</button>
+        </div>
+        <div id="admin-scope-note" class="admin-scope-note">
+            Показываются только ваши личные поручения. Чтобы создать или просмотреть поручения, созданные для конкретного пользователя, выберите ровно одного пользователя выше (просмотр всех или нескольких пользователей сразу запрещён).
+        </div>
+    </section>
+
+    <section id="add-mission-section" class="add-card">
         <form class="add-form" onsubmit="handleFormAdd(event, 'end')">
             <input type="text" id="new-mission-title" class="add-input" placeholder="Введите новое поручение, например: Развесить стирку..." autocomplete="off">
             <div class="add-buttons-group">
@@ -954,6 +1080,7 @@
                 <button type="button" class="btn-submit-add btn-add-end" onclick="submitMission('end')" title="Добавить в конец списка активных поручений">⬇️ В конец</button>
             </div>
         </form>
+        <div id="add-target-hint" class="add-target-hint"></div>
         <div class="cli-hint">
             <span>💡 Добавить через консоль терминала:</span>
             <span class="code-chip" onclick="copyOrRunCommand('Add mission Развесить стирку')">Add mission Развесить стирку</span>
@@ -1025,12 +1152,20 @@
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <button type="button" id="btn-sync-bottom" class="btn-table-action" onclick="forceSyncSupabase(this)">🔄 Синхронизировать с Supabase</button>
                 <button type="button" id="btn-seed-bottom" class="btn-table-action" onclick="seedSampleMissions(this)">📦 Загрузить примеры в базу</button>
-                <button type="button" class="btn-table-action" onclick="toggleSqlHelp()">Схема таблицы Supabase SQL ▼</button>
+                <button type="button" id="btn-sql-schema-toggle" class="btn-table-action" style="display: none;" onclick="toggleSqlHelp()">Схема таблицы Supabase SQL ▼</button>
             </div>
         </div>
 
-        <div id="sql-help" class="sql-box">-- =========================================================
--- Полный скрипт для Supabase SQL Editor (Таблица, Grant и RLS)
+        <div id="sql-help" class="sql-box" style="display: none;">
+            <div class="sql-box-header">
+                <span class="sql-box-title">🛠️ Схема таблицы public.missions (только для администраторов)</span>
+                <div class="sql-box-actions">
+                    <button type="button" class="btn-table-action" onclick="selectSqlSchema()">☑️ Выделить всё</button>
+                    <button type="button" id="btn-copy-sql-schema" class="btn-table-action" onclick="copySqlSchema(this)">📋 Скопировать</button>
+                </div>
+            </div>
+            <textarea id="sql-schema-textarea" class="sql-textarea" readonly spellcheck="false" aria-label="SQL схема таблицы missions">-- =========================================================
+-- Полный скрипт для Supabase SQL Editor (Таблица, Grant и строгий RLS)
 -- =========================================================
 
 -- 1. Создание таблицы (если еще не создана)
@@ -1043,40 +1178,88 @@ create table if not exists public.missions (
   created_display text,
   completed_at timestamptz,
   completed_display text,
+  owner_id text,
   created_by text,
+  is_delegated boolean not null default false,
   is_daily boolean not null default false,
   completed_local_date text
 );
 
--- 1.1. Миграция существующей таблицы (для ежедневных поручений)
+-- 1.1. Миграция существующей таблицы
+alter table public.missions add column if not exists owner_id text;
+alter table public.missions add column if not exists is_delegated boolean not null default false;
 alter table public.missions add column if not exists is_daily boolean not null default false;
 alter table public.missions add column if not exists completed_local_date text;
 
--- 2. Выдача прав (Grants) для веб-клиента и авторизованных пользователей
-grant usage on schema public to anon, authenticated, service_role;
-grant all on table public.missions to anon, authenticated, service_role;
+update public.missions
+set owner_id = created_by
+where owner_id is null and created_by is not null;
+
+create index if not exists idx_missions_owner_id on public.missions (owner_id);
+create index if not exists idx_missions_owner_delegated on public.missions (owner_id, is_delegated);
+
+-- 2. Выдача прав только авторизованным пользователям (anon полностью закрыт)
+revoke all on table public.missions from anon;
+grant usage on schema public to authenticated, service_role;
+grant all on table public.missions to authenticated, service_role;
 
 -- 3. Включение Row Level Security (RLS)
 alter table public.missions enable row level security;
 
--- 4. Удаление старых политик при повторном запуске
+-- 4. Удаление старых политик
 drop policy if exists "Enable all for anon and authenticated" on public.missions;
+drop policy if exists "Missions owner select" on public.missions;
+drop policy if exists "Missions owner insert" on public.missions;
+drop policy if exists "Missions owner update" on public.missions;
+drop policy if exists "Missions owner delete" on public.missions;
+drop policy if exists "Missions admin delegated all" on public.missions;
 
--- 5. Политика полного доступа (SELECT, INSERT, UPDATE, DELETE)
-create policy "Enable all for anon and authenticated"
-on public.missions
-for all
-to anon, authenticated, service_role
-using (true)
-with check (true);
+-- 5. Вспомогательная проверка администратора
+create or replace function public.is_missions_admin()
+returns boolean
+language sql
+stable
+security definer
+as $$
+  select exists (
+    select 1 from public.profiles p
+    where p.id = auth.uid()
+      and lower(coalesce(p.role, '')) in ('root', 'admin', 'support')
+  ) or lower(coalesce(auth.jwt() ->> 'email', '')) in ('yevhenhrinets@gmail.com', 'e.grinec@gmail.com');
+$$;
 
--- (Опционально) 6. Вставка тестовых поручений прямо из SQL Editor:
-insert into public.missions (id, title, position, status, created_at, created_display, created_by)
-values
-  ('m_1', 'Развесить стирку', 1, 'pending', now(), to_char(now(), 'DD.MM.YYYY HH24:MI:SS'), 'user'),
-  ('m_2', 'Купить кофе и зерна', 2, 'pending', now(), to_char(now(), 'DD.MM.YYYY HH24:MI:SS'), 'user'),
-  ('m_3', 'Проверить показания счетчиков', 3, 'pending', now(), to_char(now(), 'DD.MM.YYYY HH24:MI:SS'), 'user')
-on conflict (id) do nothing;</div>
+-- 6. Политики строгого доступа:
+-- Владелец видит и управляет только своими поручениями (без доступа к чужим)
+create policy "Missions owner select"
+on public.missions for select to authenticated
+using (auth.uid()::text = owner_id);
+
+create policy "Missions owner insert"
+on public.missions for insert to authenticated
+with check (auth.uid()::text = owner_id and auth.uid()::text = created_by and is_delegated = false);
+
+create policy "Missions owner update"
+on public.missions for update to authenticated
+using (auth.uid()::text = owner_id)
+with check (auth.uid()::text = owner_id);
+
+create policy "Missions owner delete"
+on public.missions for delete to authenticated
+using (auth.uid()::text = owner_id);
+
+-- Администратор может создавать и просматривать ТОЛЬКО делегированные поручения (is_delegated = true)
+-- Личные поручения пользователей (is_delegated = false) администратору недоступны
+create policy "Missions admin delegated all"
+on public.missions for all to authenticated
+using (public.is_missions_admin() and is_delegated = true)
+with check (public.is_missions_admin() and is_delegated = true and auth.uid()::text = created_by);
+
+-- (Опционально) Разрешить администратору читать список профилей для выбора 1 пользователя
+drop policy if exists "Profiles admin read" on public.profiles;
+create policy "Profiles admin read"
+on public.profiles for select to authenticated
+using (auth.uid() = id or public.is_missions_admin());</textarea>
+        </div>
         <!-- Инспектор данных (LocalStorage vs Supabase) -->
         <div id="raw-data-modal" style="display: none; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 10px; padding: 16px; margin-top: 16px; box-shadow: var(--card-shadow);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
@@ -1128,6 +1311,215 @@ on conflict (id) do nothing;</div>
         if (input) input.focus();
     }
 
+    let adminUsersCache = [];
+    let adminUsersLoadedForActor = null;
+
+    async function signInFromMissionsPage() {
+        try {
+            if (!window.supabaseClient || !window.supabaseClient.auth) {
+                window.location.href = '/terminal.html';
+                return;
+            }
+            const inIframe = window.self !== window.top;
+            let redirectTarget = window.location.origin + '/missions.html';
+            if (window.location.hostname.includes('google.com')) {
+                redirectTarget = 'https://ais-pre-chnak55kwbkbbooyikw4mw-618166997611.europe-west3.run.app/missions.html';
+            }
+            const oauthOptions = {
+                redirectTo: redirectTarget,
+                queryParams: { prompt: 'select_account', access_type: 'offline' }
+            };
+            if (inIframe) {
+                oauthOptions.skipBrowserRedirect = true;
+                const { data, error } = await window.supabaseClient.auth.signInWithOAuth({
+                    provider: 'google',
+                    options: oauthOptions
+                });
+                if (error) throw error;
+                if (data && data.url) {
+                    const popup = window.open(data.url, '_blank');
+                    if (!popup) {
+                        showToast('Разрешите всплывающие окна или войдите через терминал (login).', '⚠️', 'error');
+                    } else {
+                        showToast('Окно входа Google открыто в новой вкладке.', '🔑', 'loading');
+                    }
+                }
+            } else {
+                const { error } = await window.supabaseClient.auth.signInWithOAuth({
+                    provider: 'google',
+                    options: oauthOptions
+                });
+                if (error) throw error;
+            }
+        } catch (err) {
+            showToast('Ошибка входа: ' + (err.message || err), '🚨', 'error');
+        }
+    }
+
+    async function refreshAdminUsersList(forceReload = true) {
+        if (!window.MissionsStore) return;
+        const scope = window.MissionsStore.getScopeInfo();
+        const selectEl = document.getElementById('admin-target-user-select');
+        if (!selectEl) return;
+
+        if (!scope.isAuthenticated || !scope.isAdmin) {
+            adminUsersCache = [];
+            adminUsersLoadedForActor = null;
+            selectEl.innerHTML = '<option value="self">👤 Мои личные поручения</option>';
+            return;
+        }
+
+        if (forceReload || adminUsersLoadedForActor !== scope.actorUserId) {
+            try {
+                adminUsersCache = await window.MissionsStore.listSelectableUsersForAdmin();
+                adminUsersLoadedForActor = scope.actorUserId;
+            } catch (e) {
+                adminUsersCache = [];
+            }
+        }
+
+        const currentVal = scope.mode === 'admin_delegated' && scope.targetUserId ? scope.targetUserId : 'self';
+        const optionsHtml = ['<option value="self">👤 Мои личные поручения</option>'];
+
+        const allProfiles = [...adminUsersCache];
+        if (scope.mode === 'admin_delegated' && scope.targetUserId && !allProfiles.some(u => u.id === scope.targetUserId)) {
+            allProfiles.unshift(scope.targetUserProfile || {
+                id: scope.targetUserId,
+                email: scope.targetUserLabel || scope.targetUserId,
+                name: ''
+            });
+        }
+
+        allProfiles.forEach(u => {
+            const label = u.name && u.email ? `${u.name} (${u.email})` : (u.nickname && u.email ? `${u.nickname} (${u.email})` : (u.email || u.name || u.nickname || u.id));
+            optionsHtml.push(`<option value="${escapeHtml(u.id)}">👤 ${escapeHtml(label)}</option>`);
+        });
+
+        selectEl.innerHTML = optionsHtml.join('');
+        selectEl.value = currentVal;
+    }
+
+    async function handleAdminSelectChange(selectedValue) {
+        if (!window.MissionsStore) return;
+        try {
+            if (!selectedValue || selectedValue === 'self') {
+                await window.MissionsStore.setScopeToSelf({ sync: true });
+                showToast('Переключено на ваши личные поручения', '👤', 'success');
+            } else {
+                const profile = adminUsersCache.find(u => String(u.id) === String(selectedValue)) || String(selectedValue);
+                await window.MissionsStore.setAdminTargetUser(profile, { sync: true });
+                const label = window.MissionsStore.getScopeInfo().targetUserLabel || selectedValue;
+                showToast(`Открыты поручения для: ${label}`, '🛡️', 'success');
+            }
+        } catch (err) {
+            showToast(err.message || 'Ошибка переключения пользователя', '🚨', 'error');
+        } finally {
+            renderMissions();
+        }
+    }
+
+    async function handleAdminLookupSubmit() {
+        if (!window.MissionsStore) return;
+        const input = document.getElementById('admin-target-user-lookup');
+        const query = (input && input.value ? input.value : '').trim();
+        if (!query) {
+            if (input) input.focus();
+            return;
+        }
+        try {
+            const profile = await window.MissionsStore.resolveSingleTargetUser(query);
+            if (profile && profile.id && !adminUsersCache.some(u => u.id === profile.id)) {
+                adminUsersCache.push(profile);
+            }
+            await window.MissionsStore.setAdminTargetUser(profile, { sync: true });
+            await refreshAdminUsersList(false);
+            if (input) input.value = '';
+            const label = window.MissionsStore.getScopeInfo().targetUserLabel;
+            showToast(`Открыты поручения для: ${label}`, '🛡️', 'success');
+        } catch (err) {
+            showToast(err.message || 'Пользователь не найден', '🚨', 'error');
+        } finally {
+            renderMissions();
+        }
+    }
+
+    function syncScopeUi(scope) {
+        const authBanner = document.getElementById('auth-required-banner');
+        const adminCard = document.getElementById('admin-delegation-card');
+        const addSection = document.getElementById('add-mission-section');
+        const addHint = document.getElementById('add-target-hint');
+        const scopeBadge = document.getElementById('admin-scope-badge');
+        const scopeNote = document.getElementById('admin-scope-note');
+        const selectEl = document.getElementById('admin-target-user-select');
+
+        const isAuth = Boolean(scope && scope.isAuthenticated);
+        const isAdmin = Boolean(isAuth && scope.isAdmin);
+        const isDelegated = Boolean(isAdmin && scope.mode === 'admin_delegated');
+
+        const sqlToggleBtn = document.getElementById('btn-sql-schema-toggle');
+        const sqlErrBtn = document.getElementById('btn-err-sql-schema');
+        const sqlBox = document.getElementById('sql-help');
+
+        if (authBanner) {
+            authBanner.style.display = isAuth ? 'none' : 'flex';
+        }
+        if (addSection) {
+            addSection.style.display = isAuth ? 'block' : 'none';
+        }
+        if (adminCard) {
+            adminCard.style.display = isAdmin ? 'block' : 'none';
+        }
+        if (sqlToggleBtn) {
+            sqlToggleBtn.style.display = isAdmin ? '' : 'none';
+        }
+        if (sqlErrBtn) {
+            sqlErrBtn.style.display = isAdmin ? '' : 'none';
+        }
+        if (sqlBox && !isAdmin) {
+            sqlBox.style.display = 'none';
+        }
+
+        if (isAdmin && adminUsersLoadedForActor !== scope.actorUserId) {
+            refreshAdminUsersList(true).catch(() => {});
+        }
+
+        if (selectEl && isAdmin) {
+            const targetVal = isDelegated && scope.targetUserId ? scope.targetUserId : 'self';
+            if (selectEl.value !== targetVal) {
+                const hasOpt = Array.from(selectEl.options).some(o => o.value === targetVal);
+                if (!hasOpt && isDelegated && scope.targetUserId) {
+                    const opt = document.createElement('option');
+                    opt.value = scope.targetUserId;
+                    opt.textContent = `👤 ${scope.targetUserLabel || scope.targetUserId}`;
+                    selectEl.appendChild(opt);
+                }
+                selectEl.value = targetVal;
+            }
+        }
+
+        if (scopeBadge) {
+            scopeBadge.textContent = isDelegated
+                ? `🎯 Для: ${scope.targetUserLabel || scope.targetUserId}`
+                : '👤 Мои личные поручения';
+        }
+
+        if (scopeNote) {
+            scopeNote.textContent = isDelegated
+                ? `Выбрана карточка ровно ОДНОГО пользователя: ${scope.targetUserLabel || scope.targetUserId}. Показываются и создаются только поручения для этого пользователя (его личные поручения скрыты, и он не увидит, кто создал поручение).`
+                : 'Показываются только ваши личные поручения. Чтобы создать или просмотреть поручения для конкретного пользователя, выберите ровно одного пользователя выше (просмотр всех или нескольких пользователей сразу запрещён).';
+        }
+
+        if (addHint) {
+            if (isDelegated) {
+                addHint.style.display = 'block';
+                addHint.textContent = `✉️ Новое поручение будет создано для пользователя: ${scope.targetUserLabel || scope.targetUserId} (получатель не увидит кто создал поручение).`;
+            } else {
+                addHint.style.display = 'none';
+                addHint.textContent = '';
+            }
+        }
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         // Запись входа на страницу заданий в историю
         if (typeof window.recordCommandAction === 'function') {
@@ -1157,12 +1549,12 @@ on conflict (id) do nothing;</div>
             }
         });
 
-        // Периодическая автосинхронизация (чтобы ПК и телефон оставались идентичными в реальном времени)
+        // Периодическая автосинхронизация (только при активной авторизации)
         setInterval(() => {
             if (isActivelyDragging) return;
             if (document.visibilityState !== 'visible') return;
             if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-            if (window.MissionsStore) {
+            if (window.MissionsStore && window.MissionsStore.isAuthenticated) {
                 window.MissionsStore.trySyncSupabase(false).catch(() => {});
             }
         }, 8000);
@@ -1210,8 +1602,68 @@ on conflict (id) do nothing;</div>
 
     function toggleSqlHelp() {
         const box = document.getElementById('sql-help');
+        const scope = window.MissionsStore ? window.MissionsStore.getScopeInfo() : null;
+        const isAdmin = Boolean(scope && scope.isAuthenticated && scope.isAdmin);
+        if (!isAdmin) {
+            if (box) box.style.display = 'none';
+            showToast('Схема таблицы доступна только администраторам.', '🔒', 'error');
+            return;
+        }
         if (box) {
             box.style.display = box.style.display === 'block' ? 'none' : 'block';
+        }
+    }
+
+    function selectSqlSchema() {
+        const scope = window.MissionsStore ? window.MissionsStore.getScopeInfo() : null;
+        if (!scope || !scope.isAuthenticated || !scope.isAdmin) return;
+        const ta = document.getElementById('sql-schema-textarea');
+        if (!ta) return;
+        ta.focus();
+        ta.select();
+        if (typeof ta.setSelectionRange === 'function') {
+            ta.setSelectionRange(0, ta.value.length);
+        }
+    }
+
+    async function copySqlSchema(btn) {
+        const scope = window.MissionsStore ? window.MissionsStore.getScopeInfo() : null;
+        if (!scope || !scope.isAuthenticated || !scope.isAdmin) {
+            showToast('Схема таблицы доступна только администраторам.', '🔒', 'error');
+            return;
+        }
+        const ta = document.getElementById('sql-schema-textarea');
+        if (!ta) return;
+        const sqlText = ta.value || '';
+        let copied = false;
+        try {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                await navigator.clipboard.writeText(sqlText);
+                copied = true;
+            }
+        } catch (e) {}
+        if (!copied) {
+            try {
+                ta.focus();
+                ta.select();
+                if (typeof ta.setSelectionRange === 'function') {
+                    ta.setSelectionRange(0, sqlText.length);
+                }
+                copied = document.execCommand('copy');
+            } catch (e) {
+                copied = false;
+            }
+        }
+        if (copied) {
+            showToast('SQL-схема таблицы missions скопирована!', '📋', 'success');
+            if (btn) {
+                const prev = btn.textContent;
+                btn.textContent = '✅ Скопировано';
+                setTimeout(() => { btn.textContent = prev || '📋 Скопировать'; }, 1800);
+            }
+        } else {
+            selectSqlSchema();
+            showToast('Код выделен — нажмите «Копировать».', 'ℹ️', 'loading');
         }
     }
 
@@ -1242,58 +1694,30 @@ on conflict (id) do nothing;</div>
     }
 
     async function seedSampleMissions(btn) {
-        if (!confirm('Загрузить 3 типовых поручения ("Развесить стирку", "Купить кофе и зерна", "Проверить счетчики") в базу данных Supabase?')) return;
+        if (!window.MissionsStore || !window.MissionsStore.isAuthenticated) {
+            showToast('Войдите в аккаунт (login), чтобы добавлять поручения.', '🔒', 'error');
+            return;
+        }
+        if (!confirm('Добавить 3 типовых поручения ("Развесить стирку", "Купить кофе и зерна", "Проверить показания счетчиков") в текущий список?')) return;
         const originalText = btn ? btn.textContent : '';
         if (btn) {
             btn.disabled = true;
             btn.textContent = '⏳ Запись в базу...';
         }
-        showToast('Отправка типовых поручений в Supabase...', '⏳', 'loading');
+        showToast('Добавление типовых поручений...', '⏳', 'loading');
 
         try {
-            const now = Date.now();
-            const samples = [
-                {
-                    id: 'm_1',
-                    title: 'Развесить стирку',
-                    position: 1,
-                    status: 'pending',
-                    created_at: new Date(now - 3600000).toISOString(),
-                    created_display: window.MissionsStore.getFormattedTimezone(new Date(now - 3600000)),
-                    completed_at: null,
-                    completed_display: null,
-                    created_by: 'seed'
-                },
-                {
-                    id: 'm_2',
-                    title: 'Купить кофе и зерна',
-                    position: 2,
-                    status: 'pending',
-                    created_at: new Date(now - 2400000).toISOString(),
-                    created_display: window.MissionsStore.getFormattedTimezone(new Date(now - 2400000)),
-                    completed_at: null,
-                    completed_display: null,
-                    created_by: 'seed'
-                },
-                {
-                    id: 'm_3',
-                    title: 'Проверить показания счетчиков',
-                    position: 3,
-                    status: 'pending',
-                    created_at: new Date(now - 1200000).toISOString(),
-                    created_display: window.MissionsStore.getFormattedTimezone(new Date(now - 1200000)),
-                    completed_at: null,
-                    completed_display: null,
-                    created_by: 'seed'
-                }
+            const titles = [
+                'Развесить стирку',
+                'Купить кофе и зерна',
+                'Проверить показания счетчиков'
             ];
-
-            if (window.supabaseDirectApi) {
-                await window.supabaseDirectApi.upsert('missions', samples);
+            for (const itemTitle of titles) {
+                await window.MissionsStore.addMission(itemTitle, null, 'end', false);
             }
-            await window.MissionsStore.trySyncSupabase(true);
+            await window.MissionsStore.trySyncSupabase(true).catch(() => {});
             renderMissions();
-            showToast('3 поручения успешно записаны в Supabase!', '✅', 'success');
+            showToast('3 поручения успешно записаны в ваш список!', '✅', 'success');
         } catch (e) {
             console.error('Ошибка seedSampleMissions:', e);
             renderMissions();
@@ -1344,6 +1768,8 @@ on conflict (id) do nothing;</div>
                 renderMissions();
                 showToast(`Supabase онлайн: ${res.count} записей (${res.latency} ms)`, '🟢', 'success');
             } else {
+                const pingScope = window.MissionsStore ? window.MissionsStore.getScopeInfo() : null;
+                const pingIsAdmin = Boolean(pingScope && pingScope.isAuthenticated && pingScope.isAdmin);
                 diagText.innerHTML = `
                     <div style="color: #f87171; font-weight: 700; margin-bottom: 6px;">🔴 Ошибка подключения к Supabase!</div>
                     <div>• Время отклика: <span style="color:#f59e0b;">${res.latency} ms</span></div>
@@ -1351,7 +1777,7 @@ on conflict (id) do nothing;</div>
                     <div>• Сообщение: <span style="color:#f87171;">${escapeHtml(res.error.message)}</span></div>
                     ${res.error.details ? `<div>• Детали: ${escapeHtml(res.error.details)}</div>` : ''}
                     ${res.error.hint ? `<div style="color:#fbbf24;">• Подсказка базы: ${escapeHtml(res.error.hint)}</div>` : ''}
-                    <div style="margin-top: 8px; color: #94a3b8; font-size: 11px;">💡 Если ошибка связана с RLS или permissions: откройте блок "Схема таблицы Supabase SQL ▼" внизу страницы и выполните SQL-скрипт в консоли Supabase.</div>
+                    <div style="margin-top: 8px; color: #94a3b8; font-size: 11px;">${pingIsAdmin ? '💡 Если ошибка связана с RLS или permissions: откройте блок "Схема таблицы Supabase SQL ▼" внизу страницы и выполните SQL-скрипт в консоли Supabase.' : '💡 Если ошибка связана с доступом или сетью, убедитесь, что вы авторизованы, или обратитесь к администратору.'}</div>
                 `;
                 showToast(`Ошибка связи с Supabase: ${res.error.message}`, '❌', 'error');
             }
@@ -1389,6 +1815,13 @@ on conflict (id) do nothing;</div>
 
         const localPre = document.getElementById('raw-local-json');
         const remotePre = document.getElementById('raw-remote-json');
+        const scope = window.MissionsStore ? window.MissionsStore.getScopeInfo() : { isAuthenticated: false };
+
+        if (!scope.isAuthenticated || !scope.targetUserId) {
+            if (localPre) localPre.textContent = '🔒 Требуется вход в аккаунт (login).';
+            if (remotePre) remotePre.textContent = '🔒 Требуется вход в аккаунт (login).';
+            return;
+        }
 
         if (localPre) {
             localPre.textContent = JSON.stringify(window.MissionsStore.missions, null, 2);
@@ -1397,11 +1830,11 @@ on conflict (id) do nothing;</div>
         if (remotePre) {
             remotePre.textContent = '⏳ Загрузка записей из Supabase...';
             try {
-                if (window.supabaseDirectApi) {
-                    const data = await window.supabaseDirectApi.select('missions', 'select=*&order=position.asc');
+                if (typeof window.MissionsStore.fetchRemoteMissions === 'function') {
+                    const data = await window.MissionsStore.fetchRemoteMissions();
                     remotePre.textContent = JSON.stringify(data, null, 2);
                 } else {
-                    remotePre.textContent = 'window.supabaseDirectApi недоступен';
+                    remotePre.textContent = 'MissionsStore недоступен';
                 }
             } catch (e) {
                 remotePre.textContent = `Ошибка получения данных из Supabase:\n${e.message}\nКод: ${e.code || e.status}\n${e.details || ''}`;
@@ -1411,6 +1844,11 @@ on conflict (id) do nothing;</div>
 
     function renderMissions() {
         if (!window.MissionsStore) return;
+
+        const scope = typeof window.MissionsStore.getScopeInfo === 'function'
+            ? window.MissionsStore.getScopeInfo()
+            : { isAuthenticated: false };
+        syncScopeUi(scope);
 
         const syncBadge = document.getElementById('sync-badge');
         const dbDetail = document.getElementById('db-status-detail');
@@ -1462,7 +1900,12 @@ on conflict (id) do nothing;</div>
 
         // Обновление плашки статуса и верхнего бейджа
         if (syncBadge) {
-            if (syncStatus === 'synced' && pendingCount === 0) {
+            if (!scope.isAuthenticated || syncStatus === 'auth_required') {
+                syncBadge.textContent = '🔒 Требуется вход';
+                syncBadge.style.color = '#fbbf24';
+                syncBadge.style.borderColor = 'rgba(245, 158, 11, 0.45)';
+                syncBadge.style.background = 'rgba(245, 158, 11, 0.14)';
+            } else if (syncStatus === 'synced' && pendingCount === 0) {
                 syncBadge.textContent = `🟢 Supabase Live (${allCount})`;
                 syncBadge.style.color = '#34d399';
                 syncBadge.style.borderColor = 'rgba(16, 185, 129, 0.4)';
@@ -1491,9 +1934,15 @@ on conflict (id) do nothing;</div>
         }
 
         if (dbStatusBar && dbStatusIcon && dbStatusTitle) {
-            if (syncStatus === 'synced' && pendingCount === 0) {
+            if (!scope.isAuthenticated || syncStatus === 'auth_required') {
+                dbStatusIcon.textContent = '🔒';
+                dbStatusTitle.textContent = 'Требуется вход в аккаунт для работы с личными поручениями';
+                if (dbDetail) dbDetail.textContent = '• Доступ к данным других пользователей закрыт';
+            } else if (syncStatus === 'synced' && pendingCount === 0) {
                 dbStatusIcon.textContent = '🟢';
-                dbStatusTitle.textContent = 'Supabase Live: Двусторонняя синхронизация активна';
+                dbStatusTitle.textContent = scope.mode === 'admin_delegated'
+                    ? `Supabase Live: Делегированные поручения для ${scope.targetUserLabel || scope.targetUserId}`
+                    : 'Supabase Live: Двусторонняя синхронизация активна';
                 if (dbDetail) dbDetail.textContent = `• Локально: ${allCount} | В базе: ${remoteCount}`;
             } else if (syncStatus === 'syncing') {
                 dbStatusIcon.textContent = '⏳';
@@ -1536,7 +1985,7 @@ on conflict (id) do nothing;</div>
         try {
             const dailyFlag = Boolean(isDailyDraft);
             const effectivePlacement = dailyFlag ? 'end' : placement;
-            const newMission = await window.MissionsStore.addMission(title, 'guest', effectivePlacement, dailyFlag);
+            const newMission = await window.MissionsStore.addMission(title, null, effectivePlacement, dailyFlag);
             input.value = '';
             isDailyDraft = false;
             syncDailyToggleBtn();
@@ -1647,20 +2096,39 @@ on conflict (id) do nothing;</div>
     }
 
     function renderActiveList() {
-        const activeMissions = window.MissionsStore.getActiveMissions();
+        const scope = typeof window.MissionsStore.getScopeInfo === 'function'
+            ? window.MissionsStore.getScopeInfo()
+            : { isAuthenticated: false };
         const container = document.getElementById('missions-list');
         const countBadge = document.getElementById('active-count-badge');
+
+        if (!scope.isAuthenticated) {
+            if (countBadge) countBadge.textContent = '0 активных';
+            container.innerHTML = `
+                <div class="empty-state">
+                    <div style="font-size: 28px; margin-bottom: 8px;">🔒</div>
+                    <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;">Вход не выполнен</div>
+                    <div>Войдите в свой аккаунт, чтобы получить доступ к вашим личным поручениям.</div>
+                </div>
+            `;
+            return;
+        }
+
+        const activeMissions = window.MissionsStore.getActiveMissions();
 
         if (countBadge) {
             countBadge.textContent = `${activeMissions.length} активных`;
         }
 
         if (!activeMissions || activeMissions.length === 0) {
+            const emptyMsg = scope.mode === 'admin_delegated'
+                ? `Для пользователя ${escapeHtml(scope.targetUserLabel || scope.targetUserId)} пока нет активных поручений.`
+                : 'В очереди нет активных дел. Добавьте новое через форму выше или в терминале: <code style="color:var(--accent-blue);">Add mission Развесить стирку</code>';
             container.innerHTML = `
                 <div class="empty-state">
                     <div style="font-size: 28px; margin-bottom: 8px;">🎉</div>
                     <div style="font-weight: 600; color: var(--text-main); margin-bottom: 4px;">Все поручения выполнены!</div>
-                    <div>В очереди нет активных дел. Добавьте новое через форму выше или в терминале: <code style="color:var(--accent-blue);">Add mission Развесить стирку</code></div>
+                    <div>${emptyMsg}</div>
                 </div>
             `;
             return;
@@ -1983,20 +2451,32 @@ on conflict (id) do nothing;</div>
     }
 
     function renderTableOnly() {
+        const scope = typeof window.MissionsStore.getScopeInfo === 'function'
+            ? window.MissionsStore.getScopeInfo()
+            : { isAuthenticated: false };
+        const tabCompleted = document.getElementById('tab-completed');
+        const tbody = document.getElementById('missions-table-body');
+
+        if (!scope.isAuthenticated) {
+            if (tabCompleted) tabCompleted.textContent = 'Выполненные (0)';
+            if (tbody) {
+                tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #64748b; padding: 24px;">🔒 Войдите в аккаунт для просмотра истории ваших поручений.</td></tr>`;
+            }
+            return;
+        }
+
         const activeMissions = window.MissionsStore.getActiveMissions();
         const completedMissions = window.MissionsStore.getCompletedMissions();
 
         const doneCount = completedMissions.filter(m => m.status !== 'cancelled').length;
         const cancelledCount = completedMissions.filter(m => m.status === 'cancelled').length;
 
-        const tabCompleted = document.getElementById('tab-completed');
         if (tabCompleted) {
             tabCompleted.textContent = cancelledCount > 0
                 ? `Выполненные (${doneCount}) • Отменённые (${cancelledCount})`
                 : `Выполненные (${doneCount})`;
         }
 
-        const tbody = document.getElementById('missions-table-body');
         if (!completedMissions || completedMissions.length === 0) {
             tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: #64748b; padding: 24px;">Выполненных и отменённых поручений пока нет.</td></tr>`;
             return;
@@ -2052,14 +2532,8 @@ on conflict (id) do nothing;</div>
 
 <script>
 if ('serviceWorker' in navigator) {
-    let swRefreshing = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (swRefreshing) return;
-        swRefreshing = true;
-        window.location.reload();
-    });
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js?v=20261202_1', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('/service-worker.js?v=20261205_2', { updateViaCache: 'none' })
             .then((reg) => {
                 if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
             })
