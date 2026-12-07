@@ -150,6 +150,14 @@ body.theme-light .room-label {
     touch-action: pan-x pan-y;
 }
 
+.house-viewport.is-room-drag-scroll-x .house-world {
+    padding-right: 42vw;
+}
+
+.house-viewport.is-room-drag-scroll-y .house-world {
+    padding-bottom: 36vh;
+}
+
 .room-section {
     display: flex;
     flex-direction: column;
@@ -174,11 +182,15 @@ body.theme-light .room-label {
     -webkit-user-select: none;
 }
 
-/* Поле Дома: единый квадрат 16×16+ со статичным изолированным canvas-слоем пола (без мерцания) */
+/* Поле Дома: лёгкий тайловый SVG-паттерн (без огромного bitmap canvas и GPU-фризов при больших комнатах) */
 .room-board {
     position: relative;
     box-sizing: content-box;
     background-color: #526071;
+    background-image: var(--house-floor-tile, none);
+    background-size: var(--house-tile-px, 44px) var(--house-tile-px, 44px);
+    background-repeat: repeat;
+    background-position: 0 0;
     border: 2px solid rgba(148, 163, 184, 0.6);
     border-radius: 6px;
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
@@ -187,15 +199,31 @@ body.theme-light .room-label {
     touch-action: pan-x pan-y;
 }
 
+.room-board.has-flex-void {
+    background-color: #0f172a;
+    background-image:
+        linear-gradient(to right, rgba(51, 65, 85, 0.52) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(51, 65, 85, 0.52) 1px, transparent 1px);
+    background-size: var(--house-tile-px, 44px) var(--house-tile-px, 44px);
+    background-repeat: repeat;
+    background-position: 0 0;
+}
+
+[data-theme="light"] .room-board.has-flex-void,
+body.theme-light .room-board.has-flex-void {
+    background-color: #e2e8f0;
+    background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.45) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.45) 1px, transparent 1px);
+}
+
 .house-floor-layer {
     position: absolute;
     left: 0;
     top: 0;
     z-index: 0;
     pointer-events: none;
-    display: block;
-    transform: translateZ(0);
-    backface-visibility: hidden;
+    display: none;
 }
 
 /* Разметка 4 подквадратов 8×8 внутри единого квадрата 16×16 */
@@ -313,7 +341,22 @@ body.theme-light .room-label {
     box-sizing: border-box;
     pointer-events: none;
     border: 3px solid rgba(71, 85, 105, 0.85);
+    background-color: #526071;
+    background-image:
+        linear-gradient(var(--room-tint, rgba(56, 189, 248, 0.045)), var(--room-tint, rgba(56, 189, 248, 0.045))),
+        var(--house-floor-tile, none);
+    background-size: 100% 100%, var(--house-tile-px, 44px) var(--house-tile-px, 44px);
+    background-repeat: no-repeat, repeat;
+    background-position: 0 0, 0 0;
     z-index: 1;
+}
+
+.house-dyn-quad.has-dyn-room {
+    background-color: #526071;
+    background-image: var(--house-floor-tile, none);
+    background-size: var(--house-tile-px, 44px) var(--house-tile-px, 44px);
+    background-repeat: repeat;
+    background-position: 0 0;
 }
 
 .house-flex-door-v {
@@ -426,8 +469,13 @@ body.theme-light .house-quad-tag {
 .house-dyn-quad.is-room-holding {
     outline: 2.5px dashed rgba(251, 191, 36, 0.95);
     outline-offset: -3px;
-    background-color: rgba(251, 191, 36, 0.11) !important;
+    --room-tint: rgba(251, 191, 36, 0.14);
     box-shadow: inset 0 0 22px rgba(251, 191, 36, 0.2);
+}
+
+.house-quad.is-room-holding,
+.house-dyn-quad.is-room-holding {
+    background-color: rgba(251, 191, 36, 0.11) !important;
 }
 
 .house-flex-room.is-room-dragging,
@@ -438,9 +486,14 @@ body.theme-light .house-quad-tag {
     border-color: #38bdf8 !important;
     outline: 2.5px solid #38bdf8;
     outline-offset: -1px;
-    background-color: rgba(56, 189, 248, 0.16) !important;
-    box-shadow: 0 18px 36px rgba(0, 0, 0, 0.42), 0 0 0 2px rgba(56, 189, 248, 0.38);
+    --room-tint: rgba(56, 189, 248, 0.18);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
     will-change: transform;
+}
+
+.house-quad.is-room-dragging,
+.house-dyn-quad.is-room-dragging {
+    background-color: rgba(56, 189, 248, 0.16) !important;
 }
 
 .house-flex-room.is-room-dragging.is-room-blocked,
@@ -448,8 +501,13 @@ body.theme-light .house-quad-tag {
 .house-dyn-quad.is-room-dragging.is-room-blocked {
     border-color: #ef4444 !important;
     outline-color: #ef4444;
+    --room-tint: rgba(239, 68, 68, 0.22);
+    box-shadow: 0 8px 18px rgba(0, 0, 0, 0.35);
+}
+
+.house-quad.is-room-dragging.is-room-blocked,
+.house-dyn-quad.is-room-dragging.is-room-blocked {
     background-color: rgba(239, 68, 68, 0.18) !important;
-    box-shadow: 0 18px 36px rgba(0, 0, 0, 0.42), 0 0 0 2px rgba(239, 68, 68, 0.45);
 }
 
 .house-flex-room.is-room-displaced,
@@ -458,7 +516,7 @@ body.theme-light .house-quad-tag {
     z-index: 15 !important;
     outline: 2px solid rgba(56, 189, 248, 0.65);
     outline-offset: -2px;
-    transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
     will-change: transform;
 }
 
@@ -466,14 +524,13 @@ body.theme-light .house-quad-tag {
     z-index: 45 !important;
     pointer-events: none !important;
     opacity: 0.96;
-    filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.32));
     will-change: transform;
 }
 
 .room-item.is-room-child-displaced {
     z-index: 18 !important;
     pointer-events: none !important;
-    transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
     will-change: transform;
 }
 
@@ -486,15 +543,16 @@ body.theme-light .house-quad-tag {
     border-radius: 8px;
     background: rgba(56, 189, 248, 0.11);
     border: 2.5px dashed #38bdf8;
-    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.22), 0 0 18px rgba(56, 189, 248, 0.2);
+    box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.22);
     display: flex;
     align-items: flex-start;
     justify-content: flex-start;
     padding: 8px;
     visibility: hidden;
     opacity: 0;
-    transition: transform 0.14s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.14s ease, height 0.14s ease, opacity 0.12s ease;
+    transition: transform 0.1s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.1s ease;
     transform: translate3d(0, 0, 0);
+    will-change: transform;
 }
 
 .room-drag-placeholder.visible {

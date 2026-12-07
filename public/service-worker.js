@@ -1,4 +1,4 @@
-const CACHE_NAME = 'terminal-v72';
+const CACHE_NAME = 'terminal-v74';
 
 const URLS_TO_CACHE = [
     '/',
@@ -69,23 +69,27 @@ const URLS_TO_CACHE = [
     '/commands/unpin.js'
 ];
 
-// Установка и кэширование всех файлов приложения (принудительно свежие версии в обход HTTP-кэша браузера)
+// Установка и кэширование файлов небольшими батчами, чтобы не забивать пул соединений на мобильной сети
 self.addEventListener('install', (event) => {
     event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => {
-            return Promise.all(
-                URLS_TO_CACHE.map((url) =>
-                    fetch(new Request(url, { cache: 'no-store' }))
-                        .then((res) => {
-                            if (res && res.status === 200) {
-                                return cache.put(url, res);
-                            }
-                        })
-                        .catch((err) => {
-                            console.warn('SW cache skip:', url, err);
-                        })
-                )
-            );
+        caches.open(CACHE_NAME).then(async (cache) => {
+            const batchSize = 5;
+            for (let i = 0; i < URLS_TO_CACHE.length; i += batchSize) {
+                const batch = URLS_TO_CACHE.slice(i, i + batchSize);
+                await Promise.all(
+                    batch.map((url) =>
+                        fetch(new Request(url, { cache: 'no-cache' }))
+                            .then((res) => {
+                                if (res && res.status === 200) {
+                                    return cache.put(url, res);
+                                }
+                            })
+                            .catch((err) => {
+                                console.warn('SW cache skip:', url, err);
+                            })
+                    )
+                );
+            }
         })
     );
     self.skipWaiting();
@@ -121,9 +125,7 @@ self.addEventListener('fetch', (event) => {
     }
 
     const isNavigate = req.mode === 'navigate';
-    const networkPromise = isNavigate
-        ? fetch(req)
-        : fetch(new Request(req.url, { cache: 'no-store', credentials: req.credentials }));
+    const networkPromise = fetch(req);
 
     event.respondWith(
         networkPromise

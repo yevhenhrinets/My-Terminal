@@ -296,6 +296,44 @@
             min-height: 50px;
         }
 
+        .missions-daily-divider {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 8px 0 2px;
+            padding: 2px 0;
+            user-select: none;
+        }
+
+        .missions-daily-divider-line {
+            flex: 1;
+            height: 1px;
+            background: linear-gradient(90deg, rgba(245, 158, 11, 0.15), rgba(245, 158, 11, 0.55), rgba(245, 158, 11, 0.15));
+        }
+
+        .missions-daily-divider-label {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #fbbf24;
+            background: rgba(245, 158, 11, 0.14);
+            border: 1px solid rgba(245, 158, 11, 0.42);
+            border-radius: 6px;
+            padding: 4px 12px;
+            white-space: nowrap;
+        }
+
+        [data-theme="light"] .missions-daily-divider-label,
+        .theme-light .missions-daily-divider-label {
+            color: #b45309;
+            background: rgba(245, 158, 11, 0.16);
+            border-color: rgba(217, 119, 6, 0.45);
+        }
+
         .mission-item {
             background: var(--bg-card);
             border: 1px solid var(--border-color);
@@ -950,7 +988,7 @@
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="/api.js?v=20261204_1"></script>
-    <script src="/helpers.js?v=20261205_1"></script>
+    <script src="/helpers.js?v=20261207_3"></script>
     <script src="/localization.js?v=20261204_1"></script>
     <script src="/missions-store.js?v=20261204_1"></script>
 </head>
@@ -2069,9 +2107,14 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
         });
     }
 
+    function isMissionDaily(m) {
+        return Boolean(m && (m.is_daily === true || m.is_daily === 'true' || m.daily === true));
+    }
+
     function moveItemUp(idx) {
         const active = window.MissionsStore.getActiveMissions();
         if (idx <= 0 || idx >= active.length) return;
+        if (isMissionDaily(active[idx]) !== isMissionDaily(active[idx - 1])) return;
         const ids = active.map(m => m.id);
         const temp = ids[idx];
         ids[idx] = ids[idx - 1];
@@ -2085,6 +2128,7 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
     function moveItemDown(idx) {
         const active = window.MissionsStore.getActiveMissions();
         if (idx < 0 || idx >= active.length - 1) return;
+        if (isMissionDaily(active[idx]) !== isMissionDaily(active[idx + 1])) return;
         const ids = active.map(m => m.id);
         const temp = ids[idx];
         ids[idx] = ids[idx + 1];
@@ -2135,14 +2179,41 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
         }
 
         container.innerHTML = '';
+        let dailyDividerRendered = false;
 
         activeMissions.forEach((mission, index) => {
+            const isDaily = isMissionDaily(mission);
+
+            if (isDaily && !dailyDividerRendered) {
+                dailyDividerRendered = true;
+                const divider = document.createElement('div');
+                divider.className = 'missions-daily-divider';
+                divider.setAttribute('role', 'separator');
+                divider.setAttribute('aria-label', 'Ежедневные поручения');
+                divider.title = 'Ежедневные поручения отделены от обычных и всегда идут ниже';
+                divider.innerHTML = `
+                    <span class="missions-daily-divider-line"></span>
+                    <span class="missions-daily-divider-label">🔁 ЕЖЕДНЕВНЫЕ</span>
+                    <span class="missions-daily-divider-line"></span>
+                `;
+                container.appendChild(divider);
+            }
+
+            const prevIsSameGroup = index > 0 && isMissionDaily(activeMissions[index - 1]) === isDaily;
+            const nextIsSameGroup = index < activeMissions.length - 1 && isMissionDaily(activeMissions[index + 1]) === isDaily;
+            const upTitle = !prevIsSameGroup && index > 0
+                ? 'Ежедневное поручение нельзя поднять выше раздела ЕЖЕДНЕВНЫЕ'
+                : 'Поднять выше';
+            const downTitle = !nextIsSameGroup && index < activeMissions.length - 1
+                ? 'Обычное поручение нельзя опустить ниже раздела ЕЖЕДНЕВНЫЕ'
+                : 'Опустить ниже';
+
             const item = document.createElement('div');
             item.className = 'mission-item';
             item.dataset.id = mission.id;
             item.dataset.index = index;
+            item.dataset.daily = isDaily ? '1' : '0';
 
-            const isDaily = Boolean(mission && (mission.is_daily === true || mission.is_daily === 'true' || mission.daily === true));
             item.innerHTML = `
                 <div class="drag-handle" title="Зажмите и перетаскивайте">⠿</div>
                 <div class="mission-pos">#${mission.position || (index + 1)}</div>
@@ -2156,8 +2227,8 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                     </div>
                 </div>
                 <div class="mission-actions">
-                    <button type="button" class="mobile-order-btn" title="Поднять выше" onclick="moveItemUp(${index})" ${index === 0 ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>▲</button>
-                    <button type="button" class="mobile-order-btn" title="Опустить ниже" onclick="moveItemDown(${index})" ${index === activeMissions.length - 1 ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>▼</button>
+                    <button type="button" class="mobile-order-btn" title="${upTitle}" onclick="moveItemUp(${index})" ${!prevIsSameGroup ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>▲</button>
+                    <button type="button" class="mobile-order-btn" title="${downTitle}" onclick="moveItemDown(${index})" ${!nextIsSameGroup ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''}>▼</button>
                     <button type="button" class="btn-cancel" onclick="cancelMissionItem('${mission.id}')">✕ Отменить</button>
                     <button type="button" class="btn-complete" onclick="markDone('${mission.id}')">✓ Выполнить</button>
                 </div>
@@ -2171,6 +2242,7 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
     function updateLivePositionBadges(container, floatingItem, placeholder) {
         let pos = 1;
         Array.from(container.children).forEach(el => {
+            if (!el.classList || !el.classList.contains('mission-item')) return;
             if (el === floatingItem) return;
             const target = el === placeholder ? floatingItem : el;
             const badge = target.querySelector('.mission-pos');
@@ -2180,6 +2252,8 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
     }
 
     function attachSortablePointerHandler(item, container) {
+        const HOLD_TO_DRAG_MS = 90;
+
         item.addEventListener('pointerdown', (e) => {
             if (e.button !== 0 && e.pointerType !== 'touch') return;
             const targetEl = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
@@ -2189,18 +2263,24 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
             const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
             // На телефоне/сенсоре перетаскивание работает строго за ползунок ⠿, чтобы не мешать обычному скроллу
             if (isTouch && !handleEl) return;
-            if (container.querySelectorAll('.mission-item').length < 2) return;
+            const itemIsDaily = item.dataset.daily === '1';
+            const sameGroupItems = Array.from(container.querySelectorAll('.mission-item')).filter(el => (el.dataset.daily === '1') === itemIsDaily);
+            if (sameGroupItems.length < 2) return;
 
+            const MOVE_CANCEL_HOLD_PX = isTouch ? 10 : 8;
             const pointerId = e.pointerId;
             const captureTarget = handleEl || item;
             const startX = e.clientX;
             const startY = e.clientY;
-            const cardRect = item.getBoundingClientRect();
-            const offsetX = startX - cardRect.left;
-            const offsetY = startY - cardRect.top;
+            let cardRect = item.getBoundingClientRect();
+            let offsetX = startX - cardRect.left;
+            let offsetY = startY - cardRect.top;
             const initialOrder = Array.from(container.querySelectorAll('.mission-item[data-id]')).map(el => el.dataset.id);
 
             let dragStarted = false;
+            let holdReady = false;
+            let holdTimer = null;
+            let sessionEnded = false;
             let placeholder = null;
             let scrollRaf = null;
             let lastClientX = startX;
@@ -2208,22 +2288,18 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
 
             if (isTouch && handleEl) {
                 handleEl.classList.add('is-touch-pressed');
-                try {
-                    captureTarget.setPointerCapture(pointerId);
-                } catch (_) {}
             }
 
             const preventTouchScroll = (touchEv) => {
-                if (isTouch) {
+                if (isTouch && dragStarted && touchEv.cancelable) {
                     touchEv.preventDefault();
                 }
             };
 
-            if (isTouch && handleEl) {
-                handleEl.addEventListener('touchmove', preventTouchScroll, { passive: false });
-            }
-
             const startDrag = () => {
+                cardRect = item.getBoundingClientRect();
+                offsetX = lastClientX - cardRect.left;
+                offsetY = lastClientY - cardRect.top;
                 dragStarted = true;
                 isActivelyDragging = true;
 
@@ -2231,11 +2307,14 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                     try {
                         if (navigator.vibrate) navigator.vibrate(15);
                     } catch (_) {}
-                } else {
-                    try {
-                        captureTarget.setPointerCapture(pointerId);
-                    } catch (_) {}
+                    if (handleEl) {
+                        handleEl.addEventListener('touchmove', preventTouchScroll, { passive: false });
+                    }
+                    window.addEventListener('touchmove', preventTouchScroll, { passive: false });
                 }
+                try {
+                    captureTarget.setPointerCapture(pointerId);
+                } catch (_) {}
 
                 placeholder = document.createElement('div');
                 placeholder.className = 'mission-item drag-placeholder';
@@ -2288,7 +2367,9 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                 item.style.left = `${currentLeft}px`;
 
                 const dragMidY = currentTop + cardRect.height / 2;
-                const siblings = Array.from(container.querySelectorAll('.mission-item:not(.drag-floating):not(.drag-placeholder)'));
+                const dividerEl = container.querySelector('.missions-daily-divider');
+                const siblings = Array.from(container.querySelectorAll('.mission-item:not(.drag-floating):not(.drag-placeholder)'))
+                    .filter(sib => (sib.dataset.daily === '1') === itemIsDaily);
 
                 let insertBeforeEl = null;
                 for (const sib of siblings) {
@@ -2298,6 +2379,9 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                         insertBeforeEl = sib;
                         break;
                     }
+                }
+                if (!insertBeforeEl && !itemIsDaily && dividerEl) {
+                    insertBeforeEl = dividerEl;
                 }
 
                 const nextNonFloating = (() => {
@@ -2330,6 +2414,12 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
             };
 
             const cleanup = (commit) => {
+                if (sessionEnded) return;
+                sessionEnded = true;
+                if (holdTimer) {
+                    clearTimeout(holdTimer);
+                    holdTimer = null;
+                }
                 window.removeEventListener('pointermove', onPointerMove);
                 window.removeEventListener('pointerup', onPointerUp);
                 window.removeEventListener('pointercancel', onPointerCancel);
@@ -2383,16 +2473,19 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
             };
 
             const onPointerMove = (moveEvent) => {
-                if (moveEvent.pointerId !== pointerId) return;
+                if (sessionEnded || moveEvent.pointerId !== pointerId) return;
                 lastClientX = moveEvent.clientX;
                 lastClientY = moveEvent.clientY;
                 if (!dragStarted) {
-                    const dist = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
-                    if (dist < (isTouch ? 3 : 5)) return;
-                    startDrag();
-                    scrollRaf = requestAnimationFrame(autoScrollStep);
+                    if (!holdReady) {
+                        const dist = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
+                        if (dist >= MOVE_CANCEL_HOLD_PX) {
+                            cleanup(false);
+                        }
+                    }
+                    return;
                 }
-                moveEvent.preventDefault();
+                if (moveEvent.cancelable) moveEvent.preventDefault();
                 updatePositionAtPointer(moveEvent.clientX, moveEvent.clientY);
             };
 
@@ -2411,10 +2504,20 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
             window.addEventListener('pointermove', onPointerMove, { passive: false });
             window.addEventListener('pointerup', onPointerUp);
             window.addEventListener('pointercancel', onPointerCancel);
-            if (isTouch) {
-                window.addEventListener('touchmove', preventTouchScroll, { passive: false });
-            }
             window.addEventListener('keydown', onKeyDown);
+
+            holdTimer = setTimeout(() => {
+                holdTimer = null;
+                if (sessionEnded || dragStarted) return;
+                if (Math.hypot(lastClientX - startX, lastClientY - startY) >= MOVE_CANCEL_HOLD_PX) {
+                    cleanup(false);
+                    return;
+                }
+                holdReady = true;
+                startDrag();
+                scrollRaf = requestAnimationFrame(autoScrollStep);
+                updatePositionAtPointer(lastClientX, lastClientY);
+            }, HOLD_TO_DRAG_MS);
         });
     }
 
@@ -2533,7 +2636,7 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
 <script>
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js?v=20261205_2', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('/service-worker.js?v=20261207_3', { updateViaCache: 'none' })
             .then((reg) => {
                 if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
             })

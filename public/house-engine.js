@@ -14,9 +14,15 @@
     let lastViewportW = 0;
     let lastViewportH = 0;
     let cachedFloorPatternCanvas = null;
+    let cachedScaledFloorTile = { tilePx: 0, canvas: null };
+    let cachedFloorTileDataUri = null;
     let justDraggedUntil = 0;
     let roomsState = [];
     let initialized = false;
+    let initInFlight = null;
+    let verifyAccessInFlight = null;
+    let syncRoomsInFlight = null;
+    let lastSyncRoomsAt = 0;
     let interactionsBound = false;
     let authListenerAttached = false;
     let activeHouseUser = null;
@@ -1130,11 +1136,18 @@
 
     function renderFlexibleRoomsOverlay(boardEl, flexRooms, gridW, gridH) {
         if (!boardEl || !Array.isArray(flexRooms) || flexRooms.length === 0) return;
-        const old = boardEl.querySelector('.house-quadrants-overlay');
-        if (old) old.remove();
 
         const gw = Math.max(1, Number(gridW) || 16);
         const gh = Math.max(1, Number(gridH) || 16);
+        const overlaySig = `${gw}x${gh}|` + flexRooms.map(r => `${r.id || ''}:${r.name || ''}:${r.col},${r.row},${r.w}x${r.h}:${r.tagIcon || ''}`).join(';');
+        if (boardEl._flexOverlaySig === overlaySig && boardEl.querySelector('.house-flex-overlay')) {
+            return;
+        }
+        boardEl._flexOverlaySig = overlaySig;
+
+        const old = boardEl.querySelector('.house-quadrants-overlay');
+        if (old) old.remove();
+
         const overlay = document.createElement('div');
         overlay.className = 'house-quadrants-overlay house-flex-overlay';
         overlay.setAttribute('aria-hidden', 'true');
@@ -1156,7 +1169,7 @@
             const hPct = ((r.h / gh) * 100).toFixed(4);
             const tint = tints[idx % tints.length];
             const icon = r.tagIcon ? `${r.tagIcon} ` : '🚪 ';
-            html += `<div class="house-flex-room" data-room-id="${escapeHtml(r.id || '')}" style="left:${leftPct}%;top:${topPct}%;width:${wPct}%;height:${hPct}%;background:${tint};">
+            html += `<div class="house-flex-room" data-room-id="${escapeHtml(r.id || '')}" style="left:${leftPct}%;top:${topPct}%;width:${wPct}%;height:${hPct}%;--room-tint:${tint};">
                 <span class="house-quad-tag" style="left: 8px; bottom: 8px;">${escapeHtml(icon + (r.name || 'Комната'))} (${r.w}×${r.h})</span>
             </div>`;
         });
@@ -1221,7 +1234,7 @@
                     ? `<span class="house-quad-tag" style="left: 8px; bottom: 8px;">🚪 ${escapeHtml(roomObj.name)} (8×8)</span>`
                     : '';
 
-                html += `<div class="house-dyn-quad" data-room-id="${roomObj ? escapeHtml(roomObj.id || '') : ''}" style="left:${leftPct}%;top:${topPct}%;width:${cellW.toFixed(4)}%;height:${cellH.toFixed(4)}%;${borderR}${borderB}">
+                html += `<div class="house-dyn-quad${roomObj ? ' has-dyn-room' : ''}" data-room-id="${roomObj ? escapeHtml(roomObj.id || '') : ''}" style="left:${leftPct}%;top:${topPct}%;width:${cellW.toFixed(4)}%;height:${cellH.toFixed(4)}%;${borderR}${borderB}">
                     ${doorsHtml}
                     ${tagHtml}
                 </div>`;
@@ -1363,6 +1376,23 @@
         const boundHouses = typeof window.getUserBoundHouses === 'function' ? window.getUserBoundHouses(user) : [];
         const currentHouseId = houseRecord ? houseRecord.id : (cfg && cfg.homeId);
 
+        const isBuiltin = !houseRecord || Boolean(houseRecord.builtin);
+        const dynRooms = houseRecord && Array.isArray(houseRecord.rooms) ? houseRecord.rooms : [];
+        const flexRooms = (activeRoom && Array.isArray(activeRoom.flexibleRooms) && activeRoom.flexibleRooms.length > 0)
+            ? activeRoom.flexibleRooms
+            : ((houseRecord && Array.isArray(houseRecord.flexibleRooms) && houseRecord.flexibleRooms.length > 0) ? houseRecord.flexibleRooms : null);
+
+        const navSig = [
+            user.id || '',
+            currentHouseId || '',
+            boundHouses.map(h => `${h.id}:${h.name}`).join(','),
+            flexRooms ? flexRooms.map(r => `${r.id}:${r.name}:${r.tagIcon || ''}`).join(',') : (isBuiltin ? 'builtin' : dynRooms.map(r => `${r.id}:${r.name}`).join(','))
+        ].join('|');
+        if (nav._houseNavSig === navSig) {
+            return;
+        }
+        nav._houseNavSig = navSig;
+
         let html = `
             <a href="/terminal.html" onclick="recordNav('/terminal.html', 'go to terminal', 'Переход в консоль')">💻 Консоль</a>
             <a href="/dashboard.html" onclick="recordNav('/dashboard.html', 'go to dashboard', 'Переход в дашборд')">🎛️ Dashboard</a>
@@ -1380,12 +1410,6 @@
                 html += `<a href="${escapeHtml(url)}" onclick="recordNav('${escapeHtml(url)}', 'go to home ${escapeHtml(h.number || h.id)}', 'Переход в ${escapeHtml(h.name)}')">${icon} ${escapeHtml(h.name)}</a>`;
             }
         });
-
-        const isBuiltin = !houseRecord || Boolean(houseRecord.builtin);
-        const dynRooms = houseRecord && Array.isArray(houseRecord.rooms) ? houseRecord.rooms : [];
-        const flexRooms = (activeRoom && Array.isArray(activeRoom.flexibleRooms) && activeRoom.flexibleRooms.length > 0)
-            ? activeRoom.flexibleRooms
-            : ((houseRecord && Array.isArray(houseRecord.flexibleRooms) && houseRecord.flexibleRooms.length > 0) ? houseRecord.flexibleRooms : null);
 
         if (flexRooms && flexRooms.length > 0) {
             html += `<span class="top-nav-sep"></span>`;
@@ -1467,8 +1491,6 @@
 
         if (room.quadrants && boardEl && !room.dynamicRooms && !room.flexibleRooms) {
             ensureQuadrantsOverlay(boardEl, roomCfg.quadrantLabels || null, quadrantLayout);
-        } else if (room.flexibleRooms && boardEl) {
-            renderFlexibleRoomsOverlay(boardEl, room.flexibleRooms, room.gridW, room.gridH);
         }
 
         room.items = domItems.map(el => {
@@ -1628,97 +1650,111 @@
         }
     }
 
-    async function syncAllRoomsWithDatabase() {
+    async function syncAllRoomsWithDatabase(force = true) {
         const syncUser = activeHouseUser;
         if (!syncUser || syncUser.isGuest || !syncUser.id || syncUser.id === 'guest') return;
         if (!window.HouseLayoutSync || roomsState.length === 0) return;
         if (activeDragSession || activeRoomDragSession || panSession) return;
-        try {
-            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-            await window.HouseLayoutSync.flushPendingHouseLayouts();
-            if (!activeHouseUser || activeHouseUser.id !== syncUser.id || roomsState.length === 0) return;
+        if (!force && (Date.now() - lastSyncRoomsAt) < 5000) return;
+        if (syncRoomsInFlight) return syncRoomsInFlight;
 
-            const pending = window.HouseLayoutSync.getPendingHouseLayouts(syncUser.id);
-
-            const allRoomIds = [];
-            roomsState.forEach(r => {
-                allRoomIds.push(r.id);
-                (r.legacyRooms || []).forEach(leg => allRoomIds.push(leg.id));
-            });
-
-            const remoteMap = typeof window.HouseLayoutSync.fetchAllHouseLayoutsFromDb === 'function'
-                ? await window.HouseLayoutSync.fetchAllHouseLayoutsFromDb(allRoomIds)
-                : {};
-            if (!activeHouseUser || activeHouseUser.id !== syncUser.id || roomsState.length === 0) return;
-
-            let anyVisualChanged = false;
-            for (const room of roomsState) {
-                if (pending && pending[room.id]) continue;
-
-                const hasLocalSaved = Boolean(room.storageKey && localStorage.getItem(room.storageKey));
-                const localTs = Number((room.tsKey ? localStorage.getItem(room.tsKey) : 0) || 0);
-                const remoteUnified = remoteMap[room.id];
-                const remoteUnifiedTs = remoteUnified
-                    ? (Number(remoteUnified.ts) || (remoteUnified.updatedAt ? new Date(remoteUnified.updatedAt).getTime() : 0))
-                    : 0;
-
-                // Legacy используем ТОЛЬКО как fallback, если ещё нет сохранённого единого формата (remoteUnified)
-                const remoteLegacy = (!remoteUnified || !remoteUnified.layout)
-                    ? buildLegacyMergedMap(room, (leg) => {
-                        const entry = remoteMap[leg.id];
-                        if (!entry || !entry.layout) return null;
-                        return {
-                            layout: entry.layout,
-                            ts: Number(entry.ts) || (entry.updatedAt ? new Date(entry.updatedAt).getTime() : 0)
-                        };
-                    })
-                    : { layout: null, maxTs: 0 };
-
-                let chosenLayout = null;
-                let chosenTs = 0;
-                let migratedFromLegacy = false;
-
-                if (remoteUnified && remoteUnified.layout) {
-                    chosenLayout = remoteUnified.layout;
-                    chosenTs = remoteUnifiedTs;
-                } else if (remoteLegacy.layout) {
-                    chosenLayout = remoteLegacy.layout;
-                    chosenTs = remoteLegacy.maxTs || Date.now();
-                    migratedFromLegacy = true;
+        syncRoomsInFlight = (async () => {
+            try {
+                if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+                lastSyncRoomsAt = Date.now();
+                const prePending = typeof window.HouseLayoutSync.getPendingHouseLayouts === 'function'
+                    ? window.HouseLayoutSync.getPendingHouseLayouts(syncUser.id)
+                    : null;
+                if (prePending && Object.keys(prePending).length > 0 && typeof window.HouseLayoutSync.flushPendingHouseLayouts === 'function') {
+                    await window.HouseLayoutSync.flushPendingHouseLayouts();
                 }
+                if (!activeHouseUser || activeHouseUser.id !== syncUser.id || roomsState.length === 0) return;
 
-                if (chosenLayout && (!hasLocalSaved || (chosenTs > 0 && chosenTs > localTs))) {
-                    const changed = applyLayoutMap(room, chosenLayout);
-                    const savedPayload = saveRoomLayoutLocalOnly(room, chosenTs || Date.now());
-                    if (changed) {
-                        anyVisualChanged = true;
-                        refreshRoomOverlayAndLabel(room);
-                        room.items.forEach(item => applyItemGeometry(item));
-                        if (selectedItem && selectedItem.hidden) {
-                            clearSelectedItem();
-                        }
+                const pending = window.HouseLayoutSync.getPendingHouseLayouts(syncUser.id);
+
+                const allRoomIds = [];
+                roomsState.forEach(r => {
+                    allRoomIds.push(r.id);
+                    (r.legacyRooms || []).forEach(leg => allRoomIds.push(leg.id));
+                });
+
+                const remoteMap = typeof window.HouseLayoutSync.fetchAllHouseLayoutsFromDb === 'function'
+                    ? await window.HouseLayoutSync.fetchAllHouseLayoutsFromDb(allRoomIds)
+                    : {};
+                if (!activeHouseUser || activeHouseUser.id !== syncUser.id || roomsState.length === 0) return;
+
+                let anyVisualChanged = false;
+                for (const room of roomsState) {
+                    if (pending && pending[room.id]) continue;
+
+                    const hasLocalSaved = Boolean(room.storageKey && localStorage.getItem(room.storageKey));
+                    const localTs = Number((room.tsKey ? localStorage.getItem(room.tsKey) : 0) || 0);
+                    const remoteUnified = remoteMap[room.id];
+                    const remoteUnifiedTs = remoteUnified
+                        ? (Number(remoteUnified.ts) || (remoteUnified.updatedAt ? new Date(remoteUnified.updatedAt).getTime() : 0))
+                        : 0;
+
+                    // Legacy используем ТОЛЬКО как fallback, если ещё нет сохранённого единого формата (remoteUnified)
+                    const remoteLegacy = (!remoteUnified || !remoteUnified.layout)
+                        ? buildLegacyMergedMap(room, (leg) => {
+                            const entry = remoteMap[leg.id];
+                            if (!entry || !entry.layout) return null;
+                            return {
+                                layout: entry.layout,
+                                ts: Number(entry.ts) || (entry.updatedAt ? new Date(entry.updatedAt).getTime() : 0)
+                            };
+                        })
+                        : { layout: null, maxTs: 0 };
+
+                    let chosenLayout = null;
+                    let chosenTs = 0;
+                    let migratedFromLegacy = false;
+
+                    if (remoteUnified && remoteUnified.layout) {
+                        chosenLayout = remoteUnified.layout;
+                        chosenTs = remoteUnifiedTs;
+                    } else if (remoteLegacy.layout) {
+                        chosenLayout = remoteLegacy.layout;
+                        chosenTs = remoteLegacy.maxTs || Date.now();
+                        migratedFromLegacy = true;
                     }
-                    if (migratedFromLegacy && savedPayload) {
-                        window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, savedPayload, syncUser, chosenTs || Date.now());
-                    } else if (savedPayload && Array.isArray(chosenLayout.__flexibleRooms) && Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > chosenLayout.__flexibleRooms.length) {
-                        const healTs = Date.now();
-                        const repairedPayload = saveRoomLayoutLocalOnly(room, healTs);
-                        if (repairedPayload) {
-                            window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, repairedPayload, syncUser, healTs);
+
+                    if (chosenLayout && (!hasLocalSaved || (chosenTs > 0 && chosenTs > localTs))) {
+                        const changed = applyLayoutMap(room, chosenLayout);
+                        const savedPayload = saveRoomLayoutLocalOnly(room, chosenTs || Date.now());
+                        if (changed) {
+                            anyVisualChanged = true;
+                            refreshRoomOverlayAndLabel(room);
+                            if (selectedItem && selectedItem.hidden) {
+                                clearSelectedItem();
+                            }
                         }
+                        if (migratedFromLegacy && savedPayload) {
+                            window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, savedPayload, syncUser, chosenTs || Date.now());
+                        } else if (savedPayload && Array.isArray(chosenLayout.__flexibleRooms) && Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > chosenLayout.__flexibleRooms.length) {
+                            const healTs = Date.now();
+                            const repairedPayload = saveRoomLayoutLocalOnly(room, healTs);
+                            if (repairedPayload) {
+                                window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, repairedPayload, syncUser, healTs);
+                            }
+                        }
+                    } else if (hasLocalSaved && localTs > chosenTs && window.HouseLayoutSync) {
+                        const localPayload = getCurrentLayoutPayload(room);
+                        window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, localPayload, syncUser, localTs);
                     }
-                } else if (hasLocalSaved && localTs > chosenTs && window.HouseLayoutSync) {
-                    const localPayload = getCurrentLayoutPayload(room);
-                    window.HouseLayoutSync.saveAndSyncHouseLayout(room.id, localPayload, syncUser, localTs);
                 }
+                if (anyVisualChanged) {
+                    layoutAllBoards(true);
+                    updateHouseTopNav(syncUser, activeEffectiveCfg || window.HOUSE_CONFIG || {}, activeHouseRecord, roomsState[0]);
+                }
+            } catch (e) {
+                console.warn('syncAllRoomsWithDatabase error:', e);
             }
-            if (anyVisualChanged) {
-                layoutAllBoards(true);
-                updateHouseTopNav(syncUser, activeEffectiveCfg || window.HOUSE_CONFIG || {}, activeHouseRecord, roomsState[0]);
-            }
-        } catch (e) {
-            console.warn('syncAllRoomsWithDatabase error:', e);
-        }
+        })().finally(() => {
+            syncRoomsInFlight = null;
+        });
+
+        return syncRoomsInFlight;
     }
 
     function getFloorTilePatternCanvas() {
@@ -1780,79 +1816,78 @@
         }
     }
 
+    function getScaledFloorTileCanvas(targetTilePx) {
+        const px = Math.max(16, Math.round(targetTilePx || 44));
+        if (cachedScaledFloorTile.canvas && cachedScaledFloorTile.tilePx === px) {
+            return cachedScaledFloorTile.canvas;
+        }
+        const base = getFloorTilePatternCanvas();
+        if (!base) return null;
+        try {
+            const c = document.createElement('canvas');
+            c.width = px;
+            c.height = px;
+            const cctx = c.getContext('2d');
+            if (!cctx) return base;
+            cctx.drawImage(base, 0, 0, px, px);
+            cachedScaledFloorTile = { tilePx: px, canvas: c };
+            return c;
+        } catch (e) {
+            return base;
+        }
+    }
+
+    function getFloorTileDataUri() {
+        if (cachedFloorTileDataUri) return cachedFloorTileDataUri;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">` +
+            `<rect width="128" height="128" fill="%23526071"/>` +
+            `<polygon points="0,-30 30,0 0,30 -30,0" fill="%232563EB" stroke="%23334155" stroke-width="2.5"/>` +
+            `<polygon points="0,-21 21,0 0,21 -21,0" fill="%233B82F6"/>` +
+            `<polygon points="128,-30 158,0 128,30 98,0" fill="%232563EB" stroke="%23334155" stroke-width="2.5"/>` +
+            `<polygon points="128,-21 149,0 128,21 107,0" fill="%233B82F6"/>` +
+            `<polygon points="0,98 30,128 0,158 -30,128" fill="%232563EB" stroke="%23334155" stroke-width="2.5"/>` +
+            `<polygon points="0,107 21,128 0,149 -21,128" fill="%233B82F6"/>` +
+            `<polygon points="128,98 158,128 128,158 98,128" fill="%232563EB" stroke="%23334155" stroke-width="2.5"/>` +
+            `<polygon points="128,107 149,128 128,149 107,128" fill="%233B82F6"/>` +
+            `<polygon points="37,4 91,4 124,37 124,91 91,124 37,124 4,91 4,37" fill="%23FFFFFF" stroke="%23334155" stroke-width="2.5"/>` +
+            `<polygon points="40,10 88,10 118,40 118,88 88,118 40,118 10,88 10,40" fill="%23F8FAFC" stroke="%23CBD5E1" stroke-width="1.5"/>` +
+            `</svg>`;
+        cachedFloorTileDataUri = `url("data:image/svg+xml,${svg}")`;
+        return cachedFloorTileDataUri;
+    }
+
     function drawStaticFloorCanvas(room) {
         if (!room || !room.boardEl) return;
-        const isLightTheme = document.documentElement.getAttribute('data-theme') === 'light' ||
-            (document.body && document.body.classList.contains('theme-light'));
         const flexOrDynRects = Array.isArray(room.flexibleRooms) && room.flexibleRooms.length > 0
             ? room.flexibleRooms
             : (Array.isArray(room.dynamicRooms) && room.dynamicRooms.length > 0 ? getEditableRoomsList(room) : null);
-        const rectsSig = flexOrDynRects
-            ? flexOrDynRects.map(r => `${r.col},${r.row},${r.w}x${r.h}`).join(';')
-            : '';
-        const drawKey = `${room.gridW}x${room.gridH}x${tilePx}|${isLightTheme ? 'L' : 'D'}|${rectsSig}`;
+        const hasFlexVoid = Boolean(flexOrDynRects);
+        const drawKey = `${tilePx}|${hasFlexVoid ? 1 : 0}`;
         if (room.boardEl._floorDrawnKey === drawKey) return;
 
-        const widthCss = room.gridW * tilePx;
-        const heightCss = room.gridH * tilePx;
-
-        let canvas = room.boardEl.querySelector('canvas.house-floor-layer');
-        if (!canvas) {
-            canvas = document.createElement('canvas');
-            canvas.className = 'house-floor-layer';
-            canvas.setAttribute('aria-hidden', 'true');
-            room.boardEl.prepend(canvas);
+        const legacyCanvas = room.boardEl.querySelector('canvas.house-floor-layer');
+        if (legacyCanvas && legacyCanvas.parentNode) {
+            legacyCanvas.parentNode.removeChild(legacyCanvas);
         }
 
-        const dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
-        canvas.style.width = `${widthCss}px`;
-        canvas.style.height = `${heightCss}px`;
-        canvas.width = Math.round(widthCss * dpr);
-        canvas.height = Math.round(heightCss * dpr);
-
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        const voidBg = isLightTheme ? '#e2e8f0' : '#0f172a';
-        const voidGrid = isLightTheme ? 'rgba(148, 163, 184, 0.45)' : 'rgba(51, 65, 85, 0.52)';
-        ctx.fillStyle = flexOrDynRects ? voidBg : '#526071';
-        ctx.fillRect(0, 0, widthCss, heightCss);
-
-        const isCellCovered = (c, r) => {
-            if (!flexOrDynRects) return true;
-            return flexOrDynRects.some(rr => c >= rr.col && c < rr.col + rr.w && r >= rr.row && r < rr.row + rr.h);
-        };
-
-        const tileCanvas = getFloorTilePatternCanvas();
-        if (tileCanvas) {
-            for (let r = 0; r < room.gridH; r++) {
-                for (let c = 0; c < room.gridW; c++) {
-                    const x = c * tilePx;
-                    const y = r * tilePx;
-                    if (isCellCovered(c, r)) {
-                        ctx.drawImage(tileCanvas, x, y, tilePx, tilePx);
-                    } else {
-                        ctx.strokeStyle = voidGrid;
-                        ctx.lineWidth = 1;
-                        ctx.strokeRect(x + 0.5, y + 0.5, tilePx - 1, tilePx - 1);
-                    }
-                }
-            }
+        room.boardEl.style.setProperty('--house-tile-px', `${tilePx}px`);
+        if (!room.boardEl._floorTileUriApplied) {
+            room.boardEl.style.setProperty('--house-floor-tile', getFloorTileDataUri());
+            room.boardEl._floorTileUriApplied = true;
         }
-
+        room.boardEl.classList.toggle('has-flex-void', hasFlexVoid);
         room.boardEl._floorDrawnKey = drawKey;
     }
 
     function applyItemGeometry(item, pxLeft, pxTop) {
         if (!item || !item.el) return;
-        item.el.classList.toggle('is-hidden', Boolean(item.hidden));
-        item.el.style.transform = '';
-        item.el.style.setProperty('--item-rot', `${normalizeRotationDeg(item.rot)}deg`);
-        item.el.style.left = (pxLeft !== undefined ? pxLeft : item.col * tilePx) + 'px';
-        item.el.style.top = (pxTop !== undefined ? pxTop : item.row * tilePx) + 'px';
-        item.el.style.width = (item.w * tilePx) + 'px';
-        item.el.style.height = (item.h * tilePx) + 'px';
+        const isFreeDragPx = pxLeft !== undefined || pxTop !== undefined;
+        const leftStr = (pxLeft !== undefined ? pxLeft : item.col * tilePx) + 'px';
+        const topStr = (pxTop !== undefined ? pxTop : item.row * tilePx) + 'px';
+        const wStr = (item.w * tilePx) + 'px';
+        const hStr = (item.h * tilePx) + 'px';
+        const rotDeg = normalizeRotationDeg(item.rot);
+        const hiddenBool = Boolean(item.hidden);
 
         const resolvedType = String(item.thingType || inferTypeFromId(item.id) || '').toLowerCase();
         const shouldRebuildSvg = Boolean(
@@ -1866,6 +1901,21 @@
         const renderSig = shouldRebuildSvg
             ? `${resolvedType}|${item.color || ''}|${item.shape || 'rect'}|${item.baseW}x${item.baseH}|${item.doors || ''}|${item.curtainState || ''}`
             : '';
+
+        const geomSig = `${leftStr}|${topStr}|${wStr}|${hStr}|${rotDeg}|${hiddenBool ? 1 : 0}|${tilePx}|${renderSig}|${item.queueId ?? ''}`;
+        if (!isFreeDragPx && item._lastGeomSig === geomSig && !item.el.style.transform) {
+            return;
+        }
+        item._lastGeomSig = isFreeDragPx ? '' : geomSig;
+
+        item.el.classList.toggle('is-hidden', hiddenBool);
+        if (item.el.style.transform) item.el.style.transform = '';
+        item.el.style.setProperty('--item-rot', `${rotDeg}deg`);
+        item.el.style.left = leftStr;
+        item.el.style.top = topStr;
+        item.el.style.width = wStr;
+        item.el.style.height = hStr;
+
         if (renderSig && item._renderedStyleSig !== renderSig) {
             const oldSvg = item.el.querySelector('.appliance-object');
             const newHtml = buildThingInnerSvg(resolvedType, {
@@ -2557,7 +2607,6 @@
                 ? renderFlexibleRoomsOverlay(room.boardEl, room.flexibleRooms, room.gridW, room.gridH)
                 : ensureQuadrantsOverlay(room.boardEl, null, room.quadrantLayout, true);
         }
-        room.boardEl._floorDrawnKey = '';
         updateRoomSectionLabel(room);
     }
 
@@ -2765,7 +2814,7 @@
 
     function clearDisplacedRoomPreview(s) {
         if (!s || !s.displacedRoomId) return;
-        const prevEl = findRoomElementInBoard(s.room.boardEl, s.displacedRoomId);
+        const prevEl = (s.roomElById && s.roomElById.get(String(s.displacedRoomId))) || findRoomElementInBoard(s.room.boardEl, s.displacedRoomId);
         if (prevEl) {
             prevEl.classList.remove('is-room-displaced');
             prevEl.style.transform = '';
@@ -2793,24 +2842,36 @@
             roomAutoScrollRaf = 0;
             const s = activeRoomDragSession;
             if (!s || !s.isDragging) return;
-            const viewport = document.getElementById('house-viewport');
+            const viewport = s.viewportEl || document.getElementById('house-viewport');
             if (viewport) {
-                const vpRect = viewport.getBoundingClientRect();
-                const edge = 52;
-                const speed = 11;
+                const vpRect = s.viewportRect || viewport.getBoundingClientRect();
+                const edge = 64;
                 let scrollDx = 0;
                 let scrollDy = 0;
-                if (s.lastX < vpRect.left + edge) scrollDx = -speed;
-                else if (s.lastX > vpRect.right - edge) scrollDx = speed;
-                if (s.lastY < vpRect.top + edge + 40) scrollDy = -speed;
-                else if (s.lastY > vpRect.bottom - edge) scrollDy = speed;
+                if (s.lastX < vpRect.left + edge) {
+                    const ratio = Math.min(1, Math.max(0, (vpRect.left + edge - s.lastX) / edge));
+                    scrollDx = -Math.round(8 + ratio * 18);
+                } else if (s.lastX > vpRect.right - edge) {
+                    const ratio = Math.min(1, Math.max(0, (s.lastX - (vpRect.right - edge)) / edge));
+                    scrollDx = Math.round(8 + ratio * 18);
+                }
+                const topBoundary = vpRect.top + edge + 36;
+                if (s.lastY < topBoundary) {
+                    const ratio = Math.min(1, Math.max(0, (topBoundary - s.lastY) / edge));
+                    scrollDy = -Math.round(8 + ratio * 18);
+                } else if (s.lastY > vpRect.bottom - edge) {
+                    const ratio = Math.min(1, Math.max(0, (s.lastY - (vpRect.bottom - edge)) / edge));
+                    scrollDy = Math.round(8 + ratio * 18);
+                }
 
                 if (scrollDx !== 0 || scrollDy !== 0) {
                     const beforeL = viewport.scrollLeft;
                     const beforeT = viewport.scrollTop;
                     viewport.scrollLeft = Math.max(0, beforeL + scrollDx);
                     viewport.scrollTop = Math.max(0, beforeT + scrollDy);
-                    if (viewport.scrollLeft !== beforeL || viewport.scrollTop !== beforeT) {
+                    const actualDx = viewport.scrollLeft - beforeL;
+                    const actualDy = viewport.scrollTop - beforeT;
+                    if (actualDx !== 0 || actualDy !== 0) {
                         s.boardRect = s.room.boardEl.getBoundingClientRect();
                         updateRoomDragVisuals(s.lastX, s.lastY);
                     }
@@ -2848,15 +2909,22 @@
         if (s.draggedRoomEl) {
             s.draggedRoomEl.style.transform = `translate3d(${dxPx}px, ${dyPx}px, 0)`;
         }
-        const draggedItems = s.itemsByRoomId.get(rInfo.id) || [];
-        draggedItems.forEach(it => {
+        const draggedItems = s.draggedItems || (s.itemsByRoomId.get(rInfo.id) || []);
+        for (let i = 0; i < draggedItems.length; i++) {
+            const it = draggedItems[i];
             if (it && it.el) {
                 it.el.style.transform = `translate3d(${dxPx}px, ${dyPx}px, 0)`;
             }
-        });
+        }
 
         const targetCol = Math.max(minCol, Math.min(maxCol, Math.round(rawLeft / tilePx)));
         const targetRow = Math.max(minRow, Math.min(maxRow, Math.round(rawTop / tilePx)));
+        if (s.lastTargetCol === targetCol && s.lastTargetRow === targetRow && s.plan) {
+            return;
+        }
+        s.lastTargetCol = targetCol;
+        s.lastTargetRow = targetRow;
+
         const plan = computeRoomDropPlan(room, s.allRooms, rInfo, targetCol, targetRow);
         s.plan = plan;
 
@@ -2866,7 +2934,7 @@
 
         if (plan.ok && plan.type === 'swap' && plan.targetRoom) {
             const b = plan.targetRoom;
-            const bEl = findRoomElementInBoard(room.boardEl, b.id);
+            const bEl = (s.roomElById && s.roomElById.get(String(b.id))) || findRoomElementInBoard(room.boardEl, b.id);
             const bDxPx = (plan.bCol - b.col) * tilePx;
             const bDyPx = (plan.bRow - b.row) * tilePx;
             if (bEl) {
@@ -2874,31 +2942,39 @@
                 bEl.style.transform = `translate3d(${bDxPx}px, ${bDyPx}px, 0)`;
             }
             const bItems = s.itemsByRoomId.get(b.id) || [];
-            bItems.forEach(it => {
+            for (let i = 0; i < bItems.length; i++) {
+                const it = bItems[i];
                 if (it && it.el) {
                     it.el.classList.add('is-room-child-displaced');
                     it.el.style.transform = `translate3d(${bDxPx}px, ${bDyPx}px, 0)`;
                 }
-            });
+            }
             s.displacedRoomId = b.id;
         }
 
         if (s.placeholderEl) {
-            s.placeholderEl.style.width = (rInfo.w * tilePx) + 'px';
-            s.placeholderEl.style.height = (rInfo.h * tilePx) + 'px';
+            if (!s.placeholderSized) {
+                s.placeholderEl.style.width = (rInfo.w * tilePx) + 'px';
+                s.placeholderEl.style.height = (rInfo.h * tilePx) + 'px';
+                s.placeholderSized = true;
+            }
             s.placeholderEl.style.transform = `translate3d(${plan.aCol * tilePx}px, ${plan.aRow * tilePx}px, 0)`;
             s.placeholderEl.classList.add('visible');
             s.placeholderEl.classList.toggle('blocked', !plan.ok);
-            const badge = s.placeholderEl.querySelector('.room-drag-placeholder-badge');
+            const badge = s.badgeEl || s.placeholderEl.querySelector('.room-drag-placeholder-badge');
             if (badge) {
+                let nextText = '';
                 if (!plan.ok) {
-                    badge.textContent = '⛔ Занято';
+                    nextText = '⛔ Занято';
                 } else if (plan.type === 'swap' && plan.targetRoom) {
-                    badge.textContent = `🔄 Обмен: ${rInfo.name} ↔ ${plan.targetRoom.name}`;
+                    nextText = `🔄 Обмен: ${rInfo.name} ↔ ${plan.targetRoom.name}`;
                 } else if (plan.type === 'move') {
-                    badge.textContent = `📍 Место: ${rInfo.name}`;
+                    nextText = `📍 Место: ${rInfo.name}`;
                 } else {
-                    badge.textContent = `📍 ${rInfo.name}`;
+                    nextText = `📍 ${rInfo.name}`;
+                }
+                if (badge.textContent !== nextText) {
+                    badge.textContent = nextText;
                 }
             }
         }
@@ -2927,24 +3003,45 @@
         clearSelectedItem();
 
         s.isDragging = true;
+        s.viewportEl = document.getElementById('house-viewport');
+        s.viewportRect = s.viewportEl ? s.viewportEl.getBoundingClientRect() : null;
         s.boardRect = s.room.boardEl.getBoundingClientRect();
-        s.draggedRoomEl = findRoomElementInBoard(s.room.boardEl, s.draggedRoom.id);
+
+        const roomElById = new Map();
+        s.room.boardEl.querySelectorAll('.house-flex-room[data-room-id], .house-quad[data-room-id], .house-dyn-quad[data-room-id]').forEach(el => {
+            const rid = el.getAttribute('data-room-id');
+            if (rid) roomElById.set(String(rid), el);
+        });
+        s.roomElById = roomElById;
+        s.draggedRoomEl = roomElById.get(String(s.draggedRoom.id)) || findRoomElementInBoard(s.room.boardEl, s.draggedRoom.id);
+        s.draggedItems = s.itemsByRoomId.get(s.draggedRoom.id) || [];
         s.placeholderEl = ensureRoomDragPlaceholder(s.room.boardEl);
+        s.badgeEl = s.placeholderEl ? s.placeholderEl.querySelector('.room-drag-placeholder-badge') : null;
+        s.placeholderSized = false;
+        s.lastTargetCol = null;
+        s.lastTargetRow = null;
 
         if (s.draggedRoomEl) {
             s.draggedRoomEl.classList.remove('is-room-holding');
             s.draggedRoomEl.classList.add('is-room-dragging');
         }
-        const draggedItems = s.itemsByRoomId.get(s.draggedRoom.id) || [];
-        draggedItems.forEach(it => {
+        for (let i = 0; i < s.draggedItems.length; i++) {
+            const it = s.draggedItems[i];
             if (it && it.el) it.el.classList.add('is-room-child-dragging');
-        });
+        }
 
         s.room.boardEl.classList.add('is-room-drag-active');
         if (s.room.gridOverlay) s.room.gridOverlay.classList.add('visible');
 
-        const viewport = document.getElementById('house-viewport');
-        if (viewport) viewport.classList.add('is-dragging-item');
+        if (s.viewportEl) {
+            s.viewportEl.classList.add('is-dragging-item');
+            if (s.viewportEl.scrollWidth > s.viewportEl.clientWidth + 4) {
+                s.viewportEl.classList.add('is-room-drag-scroll-x');
+            }
+            if (s.viewportEl.scrollHeight > s.viewportEl.clientHeight + 4) {
+                s.viewportEl.classList.add('is-room-drag-scroll-y');
+            }
+        }
 
         if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             try { navigator.vibrate(35); } catch (e) {}
@@ -2977,26 +3074,56 @@
         return false;
     }
 
-    async function commitRoomsLayoutChange(room, nextRooms, prevSnapshot, summaryMsg) {
+    function resetRoomDragVisualClasses(s) {
+        if (!s) return;
+        const room = s.room;
+        if (s.holdEl) s.holdEl.classList.remove('is-room-holding');
+        if (s.draggedRoomEl) {
+            s.draggedRoomEl.classList.remove('is-room-holding', 'is-room-dragging', 'is-room-blocked');
+            s.draggedRoomEl.style.transform = '';
+        }
+        const draggedItems = s.draggedItems || s.itemsByRoomId.get(s.draggedRoom.id) || [];
+        for (let i = 0; i < draggedItems.length; i++) {
+            const it = draggedItems[i];
+            if (it && it.el) {
+                it.el.classList.remove('is-room-child-dragging');
+                it.el.style.transform = '';
+            }
+        }
+        clearDisplacedRoomPreview(s);
+        if (s.isDragging) {
+            const viewport = s.viewportEl || document.getElementById('house-viewport');
+            if (viewport) {
+                viewport.classList.remove('is-dragging-item', 'is-room-drag-scroll-x', 'is-room-drag-scroll-y');
+            }
+            if (room && room.boardEl) room.boardEl.classList.remove('is-room-drag-active');
+            if (room && room.gridOverlay) room.gridOverlay.classList.remove('visible');
+            if (s.placeholderEl) s.placeholderEl.classList.remove('visible', 'blocked');
+        }
+    }
+
+    async function commitRoomsLayoutChange(room, nextRooms, prevSnapshot, summaryMsg, dragSessionToClean = null) {
         if (!window.UserHousesSync || typeof window.UserHousesSync.applyRoomsLayout !== 'function') {
+            resetRoomDragVisualClasses(dragSessionToClean);
             showHouseDragToast('❌ Модуль синхронизации комнат не загружен');
             return false;
         }
         const houseRef = getActiveHouseCmdRef();
         try {
-            await window.UserHousesSync.applyRoomsLayout(activeHouseUser, houseRef, nextRooms, room);
+            await window.UserHousesSync.applyRoomsLayout(activeHouseUser, houseRef, nextRooms, room, { asyncCloud: true });
             activeHouseRecord = window.UserHousesSync.findHouse(activeHouseUser, houseRef) || activeHouseRecord;
+            resetRoomDragVisualClasses(dragSessionToClean);
             refreshRoomOverlayAndLabel(room);
-            room.items.forEach(it => applyItemGeometry(it));
             layoutAllBoards(true);
             updateHouseTopNav(activeHouseUser, activeEffectiveCfg || window.HOUSE_CONFIG || {}, activeHouseRecord, room);
 
             const canUndo = Array.isArray(prevSnapshot) && prevSnapshot.length > 0;
             showHouseDragToast(summaryMsg, canUndo ? () => {
-                enqueueConsoleAction(() => commitRoomsLayoutChange(room, prevSnapshot, null, '↩️ Расположение комнат возвращено'));
+                commitRoomsLayoutChange(room, prevSnapshot, null, '↩️ Расположение комнат возвращено');
             } : null);
             return true;
         } catch (err) {
+            resetRoomDragVisualClasses(dragSessionToClean);
             showHouseDragToast((err && err.message) ? err.message : '❌ Не удалось сохранить положение комнат');
             return false;
         }
@@ -3012,39 +3139,23 @@
         stopRoomAutoScroll();
 
         const room = s.room;
-        if (s.holdEl) s.holdEl.classList.remove('is-room-holding');
-        if (s.draggedRoomEl) {
-            s.draggedRoomEl.classList.remove('is-room-holding', 'is-room-dragging', 'is-room-blocked');
-            s.draggedRoomEl.style.transform = '';
-        }
-        const draggedItems = s.itemsByRoomId.get(s.draggedRoom.id) || [];
-        draggedItems.forEach(it => {
-            if (it && it.el) {
-                it.el.classList.remove('is-room-child-dragging');
-                it.el.style.transform = '';
-            }
-        });
-        clearDisplacedRoomPreview(s);
-
         if (s.isDragging) {
-            const viewport = document.getElementById('house-viewport');
-            if (viewport) viewport.classList.remove('is-dragging-item');
-            if (room.boardEl) room.boardEl.classList.remove('is-room-drag-active');
-            if (room.gridOverlay) room.gridOverlay.classList.remove('visible');
-            if (s.placeholderEl) s.placeholderEl.classList.remove('visible', 'blocked');
-
             justDraggedUntil = Date.now() + 350;
-
             const plan = s.plan;
             if (commit && plan && plan.ok && plan.type !== 'noop' && Array.isArray(plan.nextRooms)) {
                 const msg = plan.type === 'swap' && plan.targetRoom
                     ? `🔄 ${s.draggedRoom.name} ↔ ${plan.targetRoom.name}`
                     : `🏠 Комната «${s.draggedRoom.name}» перемещена`;
                 const prevSnapshot = s.allRooms.map(r => ({ ...r }));
-                enqueueConsoleAction(() => commitRoomsLayoutChange(room, plan.nextRooms, prevSnapshot, msg));
-            } else if (commit && plan && !plan.ok) {
+                commitRoomsLayoutChange(room, plan.nextRooms, prevSnapshot, msg, s);
+                return;
+            }
+            resetRoomDragVisualClasses(s);
+            if (commit && plan && !plan.ok) {
                 showHouseDragToast('⛔ Здесь недостаточно места или комнаты наезжают друг на друга');
             }
+        } else {
+            resetRoomDragVisualClasses(s);
         }
     }
 
@@ -3077,7 +3188,15 @@
             grabOffsetY,
             holdEl: findRoomElementInBoard(room.boardEl, targetRoom.id),
             draggedRoomEl: null,
+            draggedItems: null,
+            roomElById: null,
+            viewportEl: null,
+            viewportRect: null,
             placeholderEl: null,
+            badgeEl: null,
+            placeholderSized: false,
+            lastTargetCol: null,
+            lastTargetRow: null,
             displacedRoomId: null,
             plan: null,
             isDragging: false,
@@ -3458,33 +3577,79 @@
         }
     }
 
+    function canonicalHouseSignature(h) {
+        if (!h || typeof h !== 'object') return '';
+        return JSON.stringify({
+            id: h.id || '',
+            name: h.name || '',
+            number: h.number || '',
+            builtin: Boolean(h.builtin),
+            isReady: Boolean(h.isReady || h.ready || h.locked),
+            quadrantLayout: h.quadrantLayout || null,
+            rooms: Array.isArray(h.rooms) ? h.rooms : [],
+            flexibleRooms: Array.isArray(h.flexibleRooms) ? h.flexibleRooms : [],
+            things: Array.isArray(h.things) ? h.things : []
+        });
+    }
+
     async function verifyHouseAccess(houseId) {
-        let user = null;
-        if (typeof window.fetchCurrentUser === 'function') {
-            try {
-                user = await window.fetchCurrentUser(true);
-            } catch (e) {
-                user = null;
+        if (verifyAccessInFlight) return verifyAccessInFlight;
+        verifyAccessInFlight = (async () => {
+            let user = null;
+            if (typeof window.fetchCurrentUser === 'function') {
+                try {
+                    user = await Promise.race([
+                        window.fetchCurrentUser(true),
+                        new Promise(resolve => setTimeout(() => {
+                            const cached = typeof window.getCachedAuthUser === 'function' ? window.getCachedAuthUser() : null;
+                            resolve(cached && !cached.isGuest ? cached : null);
+                        }, 2500))
+                    ]);
+                } catch (e) {
+                    user = null;
+                }
             }
-        }
-        if (user && !user.isGuest && window.UserHousesSync && typeof window.UserHousesSync.syncFromDb === 'function') {
-            try {
-                await Promise.race([
-                    window.UserHousesSync.syncFromDb(user),
-                    new Promise(resolve => setTimeout(resolve, 450))
-                ]);
-            } catch (e) {}
-        }
-        if (typeof window.canAccessHouse === 'function') {
-            return { user, access: window.canAccessHouse(user, houseId) };
-        }
-        const ok = Boolean(user && !user.isGuest && user.id && user.id !== 'guest');
-        return {
-            user,
-            access: ok
-                ? { allowed: true, reason: 'ok', user }
-                : { allowed: false, reason: 'unauthenticated', message: '🔒 Требуется авторизация.' }
-        };
+            const localAccess = typeof window.canAccessHouse === 'function'
+                ? window.canAccessHouse(user, houseId)
+                : null;
+            const localState = (user && !user.isGuest && window.UserHousesSync && typeof window.UserHousesSync.getState === 'function')
+                ? window.UserHousesSync.getState(user)
+                : null;
+            const hasLocalHouse = Boolean(localAccess && localAccess.allowed && localState && !localState._isDefaultUntouched);
+
+            if (user && !user.isGuest && window.UserHousesSync && typeof window.UserHousesSync.syncFromDb === 'function') {
+                const bgSync = window.UserHousesSync.syncFromDb(user).then((syncedState) => {
+                    if (initialized && syncedState && activeHouseUser && activeHouseUser.id === user.id) {
+                        const updatedHouse = window.UserHousesSync.findHouse(user, houseId);
+                        if (updatedHouse && activeHouseRecord && canonicalHouseSignature(updatedHouse) !== canonicalHouseSignature(activeHouseRecord)) {
+                            refreshAfterExternalChange().catch(() => {});
+                        }
+                    }
+                }).catch(() => {});
+
+                if (!hasLocalHouse) {
+                    try {
+                        await Promise.race([
+                            bgSync,
+                            new Promise(resolve => setTimeout(resolve, 650))
+                        ]);
+                    } catch (e) {}
+                }
+            }
+            if (typeof window.canAccessHouse === 'function') {
+                return { user, access: window.canAccessHouse(user, houseId) };
+            }
+            const ok = Boolean(user && !user.isGuest && user.id && user.id !== 'guest');
+            return {
+                user,
+                access: ok
+                    ? { allowed: true, reason: 'ok', user }
+                    : { allowed: false, reason: 'unauthenticated', message: '🔒 Требуется авторизация.' }
+            };
+        })().finally(() => {
+            verifyAccessInFlight = null;
+        });
+        return verifyAccessInFlight;
     }
 
     function attachAuthWatcher() {
@@ -3502,7 +3667,14 @@
                     return;
                 }
                 if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+                    if (event === 'INITIAL_SESSION' && (initInFlight || initialized)) {
+                        return;
+                    }
                     const sessionUid = session && session.user ? session.user.id : null;
+                    if (initialized && activeHouseUser && sessionUid && activeHouseUser.id === sessionUid && (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN')) {
+                        syncAllRoomsWithDatabase(false);
+                        return;
+                    }
                     if (!sessionUid || (activeHouseUser && activeHouseUser.id !== sessionUid)) {
                         if (typeof window.clearCurrentUserCache === 'function') window.clearCurrentUserCache();
                     }
@@ -3518,33 +3690,17 @@
                         initialized = false;
                         await initHousePage();
                     } else {
-                        syncAllRoomsWithDatabase();
+                        syncAllRoomsWithDatabase(false);
                     }
                 }
             });
         }
     }
 
-    async function initHousePage() {
-        if (initialized) return;
-
-        const cfg = resolveEffectiveHouseConfig();
-        activeEffectiveCfg = cfg;
-        renderAuthGateLoading();
-        attachAuthWatcher();
-
-        const { user, access } = await verifyHouseAccess(cfg.homeId);
-        activeHouseUser = user;
-
-        if (!access || !access.allowed) {
-            renderAuthGateDenied(access);
-            return;
-        }
-
-        if (initialized) return;
+    function activateHouseBoardForUser(cfg, user, houseRecord) {
         initialized = true;
-
-        activeHouseRecord = access.house || (window.UserHousesSync ? window.UserHousesSync.findHouse(user, cfg.homeId) : null);
+        activeHouseUser = user;
+        activeHouseRecord = houseRecord || (window.UserHousesSync ? window.UserHousesSync.findHouse(user, cfg.homeId) : null);
 
         if (window.HouseLayoutSync && typeof window.HouseLayoutSync.syncUserHouseRegistryLocal === 'function') {
             window.HouseLayoutSync.syncUserHouseRegistryLocal(user);
@@ -3556,12 +3712,6 @@
         const preparedRoomsCfg = (cfg.rooms || []).map(rc => prepareBoardForAccount(rc, activeHouseRecord, user));
         roomsState = preparedRoomsCfg.map(rc => loadRoomLayoutState(rc, user));
         updateHouseTopNav(user, cfg, activeHouseRecord, roomsState[0]);
-
-        // Сначала дожидаемся быстрой синхронизации расстановки с БД, вычисляем размеры и рисуем пол ДО показа экрана (убирает мерцание при входе!)
-        await Promise.race([
-            syncAllRoomsWithDatabase(),
-            new Promise(resolve => setTimeout(resolve, 480))
-        ]);
 
         layoutAllBoards(true);
         initInteractions();
@@ -3585,11 +3735,78 @@
         }
     }
 
+    async function initHousePage() {
+        if (initialized) return;
+        if (initInFlight) return initInFlight;
+
+        initInFlight = (async () => {
+            const cfg = resolveEffectiveHouseConfig();
+            activeEffectiveCfg = cfg;
+            attachAuthWatcher();
+
+            // Мгновенный вход без экрана загрузки, если аккаунт и список домов уже закэшированы локально
+            const cachedUser = typeof window.getCachedAuthUser === 'function' ? window.getCachedAuthUser() : null;
+            const cachedAccess = (cachedUser && !cachedUser.isGuest && typeof window.canAccessHouse === 'function')
+                ? window.canAccessHouse(cachedUser, cfg.homeId)
+                : null;
+            const cachedHousesState = (cachedUser && !cachedUser.isGuest && window.UserHousesSync && typeof window.UserHousesSync.getState === 'function')
+                ? window.UserHousesSync.getState(cachedUser)
+                : null;
+            const canInstantUnlock = Boolean(cachedAccess && cachedAccess.allowed && cachedHousesState && !cachedHousesState._isDefaultUntouched);
+
+            if (canInstantUnlock) {
+                activateHouseBoardForUser(cfg, cachedUser, cachedAccess.house);
+                verifyHouseAccess(cfg.homeId).then(({ user, access }) => {
+                    if (!access || !access.allowed) {
+                        activeHouseUser = user || null;
+                        activeHouseRecord = null;
+                        initialized = false;
+                        roomsState = [];
+                        renderAuthGateDenied(access);
+                        return;
+                    }
+                    if (user && activeHouseUser && user.id !== activeHouseUser.id) {
+                        initialized = false;
+                        initHousePage().catch(() => {});
+                        return;
+                    }
+                    syncAllRoomsWithDatabase(false).catch(() => {});
+                }).catch(() => {});
+                return;
+            }
+
+            renderAuthGateLoading();
+
+            const { user, access } = await verifyHouseAccess(cfg.homeId);
+            activeHouseUser = user;
+
+            if (!access || !access.allowed) {
+                renderAuthGateDenied(access);
+                return;
+            }
+
+            if (initialized) return;
+            activateHouseBoardForUser(cfg, user, access.house);
+            const hasAllLocalSaved = roomsState.length > 0 && roomsState.every(r => r && r.storageKey && Boolean(localStorage.getItem(r.storageKey)));
+            const dbSyncPromise = syncAllRoomsWithDatabase(true);
+            if (!hasAllLocalSaved) {
+                await Promise.race([
+                    dbSyncPromise,
+                    new Promise(resolve => setTimeout(resolve, 650))
+                ]);
+            }
+        })().finally(() => {
+            initInFlight = null;
+        });
+
+        return initInFlight;
+    }
+
     document.addEventListener('DOMContentLoaded', initHousePage);
 
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
-            navigator.serviceWorker.register('/service-worker.js?v=20261206_1', { updateViaCache: 'none' })
+            navigator.serviceWorker.register('/service-worker.js?v=20261207_3', { updateViaCache: 'none' })
                 .then((reg) => {
                     if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
                 })
@@ -3598,12 +3815,17 @@
     }
 
     function flushHouseChangesWithKeepalive() {
-        if (!activeHouseUser || !window.HouseLayoutSync) return;
-        if (typeof window.HouseLayoutSync.flushPendingHouseLayoutsKeepalive === 'function') {
-            window.HouseLayoutSync.flushPendingHouseLayoutsKeepalive(activeHouseUser);
+        if (!activeHouseUser) return;
+        if (window.UserHousesSync && typeof window.UserHousesSync.flushPendingKeepalive === 'function') {
+            window.UserHousesSync.flushPendingKeepalive(activeHouseUser);
         }
-        if (typeof window.HouseLayoutSync.flushPendingHouseLayouts === 'function') {
-            window.HouseLayoutSync.flushPendingHouseLayouts();
+        if (window.HouseLayoutSync) {
+            if (typeof window.HouseLayoutSync.flushPendingHouseLayoutsKeepalive === 'function') {
+                window.HouseLayoutSync.flushPendingHouseLayoutsKeepalive(activeHouseUser);
+            }
+            if (typeof window.HouseLayoutSync.flushPendingHouseLayouts === 'function') {
+                window.HouseLayoutSync.flushPendingHouseLayouts();
+            }
         }
     }
 
@@ -3628,15 +3850,15 @@
         }
     });
 
-    window.addEventListener('online', syncAllRoomsWithDatabase);
+    window.addEventListener('online', () => syncAllRoomsWithDatabase(false));
     window.addEventListener('focus', () => {
-        if (navigator.onLine !== false) syncAllRoomsWithDatabase();
+        if (navigator.onLine !== false) syncAllRoomsWithDatabase(false);
     });
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
             flushHouseChangesWithKeepalive();
         } else if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-            syncAllRoomsWithDatabase();
+            syncAllRoomsWithDatabase(false);
         }
     });
     window.addEventListener('pagehide', flushHouseChangesWithKeepalive);

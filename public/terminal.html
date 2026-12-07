@@ -29,7 +29,7 @@
     <script src="/api.js?v=20261204_1"></script>
     <!-- 3. Ядро и утилиты -->
     <script src="/registry.js?v=20261202_1"></script>
-    <script src="/helpers.js?v=20261207_1"></script>
+    <script src="/helpers.js?v=20261207_3"></script>
     <script src="/localization.js?v=20261202_1"></script>
     <script src="/missions-store.js?v=20261204_1"></script>
     
@@ -1094,7 +1094,7 @@ function dismissTerminalBackgroundMode() {
 <script>
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js?v=20261207_1', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('/service-worker.js?v=20261207_3', { updateViaCache: 'none' })
             .then((reg) => {
                 if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
             })

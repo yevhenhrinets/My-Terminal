@@ -1,6 +1,8 @@
 // helpers.js — утилиты, парсер, сессия Supabase Auth и работа с ID
 
 let currentUserCache = null;
+let currentUserInFlight = null;
+let currentUserBgProfileAt = 0;
 const CACHED_AUTH_USER_KEY = 'terminal_cached_auth_user';
 
 function getCachedAuthUser() {
@@ -36,6 +38,9 @@ function clearCachedAuthUser() {
 
 function clearCurrentUserCache() {
     currentUserCache = null;
+    currentUserInFlight = null;
+    resolveDbUserCache = null;
+    resolveDbUserCacheAt = 0;
     clearCachedAuthUser();
 }
 
@@ -45,10 +50,13 @@ async function performLogout() {
         const userId = currentUserCache ? currentUserCache.id : null;
 
         if (userId && userId !== 'guest' && window.supabaseClient && navigator.onLine !== false) {
-            await window.supabaseClient
-                .from('profiles')
-                .update({ status: 'offline' })
-                .eq('id', userId);
+            await Promise.race([
+                window.supabaseClient
+                    .from('profiles')
+                    .update({ status: 'offline' })
+                    .eq('id', userId),
+                new Promise(resolve => setTimeout(resolve, 1500))
+            ]);
         }
 
         if (window.supabaseClient) {
@@ -73,76 +81,147 @@ const GUEST_USER = {
     isGuest: true
 };
 
+function refreshUserProfileInBackground(authUser, baseUser) {
+    if (!window.supabaseClient || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    const now = Date.now();
+    if (now - currentUserBgProfileAt < 30000) return;
+    currentUserBgProfileAt = now;
+    Promise.race([
+        window.supabaseClient
+            .from('profiles')
+            .select('name,nickname,role')
+            .eq('id', authUser.id)
+            .limit(1)
+            .then(r => r, () => null),
+        new Promise(resolve => setTimeout(() => resolve(null), 2000))
+    ]).then((res) => {
+        const profile = res && !res.error && Array.isArray(res.data) ? res.data[0] : null;
+        if (!profile) return;
+        const merged = {
+            ...baseUser,
+            name: profile.name || baseUser.name,
+            nickname: profile.nickname || baseUser.nickname,
+            role: profile.role || baseUser.role
+        };
+        if (merged.name !== baseUser.name || merged.nickname !== baseUser.nickname || merged.role !== baseUser.role) {
+            if (!currentUserCache || currentUserCache.id === merged.id) {
+                currentUserCache = merged;
+            }
+            setCachedAuthUser(merged);
+            if (typeof applyHouseNavVisibility === 'function') {
+                applyHouseNavVisibility(merged);
+            }
+        }
+    }).catch(() => {});
+}
+
 async function fetchCurrentUser(requireRealAuth = false) {
     if (currentUserCache && !currentUserCache.isGuest) {
         return currentUserCache;
     }
+    if (currentUserInFlight) {
+        const shared = await currentUserInFlight;
+        if (shared && !shared.isGuest) return shared;
+        return requireRealAuth ? null : GUEST_USER;
+    }
+
     const cachedAuth = getCachedAuthUser();
 
-    try {
-        if (!window.supabaseClient) {
+    currentUserInFlight = (async () => {
+        try {
+            if (!window.supabaseClient) {
+                if (cachedAuth) {
+                    currentUserCache = cachedAuth;
+                    return currentUserCache;
+                }
+                return null;
+            }
+
+            const sessionPromise = window.supabaseClient.auth.getSession().then(r => r, e => ({ data: { session: null }, error: e }));
+            const timeoutPromise = new Promise(resolve => setTimeout(() => resolve({ data: { session: null }, error: { message: 'timeout' } }), 1800));
+            const res = await Promise.race([sessionPromise, timeoutPromise]);
+            const session = res && res.data ? res.data.session : null;
+
+            if (!session || !session.user) {
+                if (cachedAuth && ((typeof navigator !== 'undefined' && navigator.onLine === false) || (res && res.error))) {
+                    currentUserCache = cachedAuth;
+                    return currentUserCache;
+                }
+                return null;
+            }
+
+            if (session.access_token) {
+                cachedSupabaseAccessToken = session.access_token;
+            }
+
+            const authUser = session.user;
+            const emailLower = String(authUser.email || '').toLowerCase();
+            const fallbackRole = (emailLower === 'e.grinec@gmail.com' || emailLower === 'yevhenhrinets@gmail.com') ? 'root' : 'user';
+            const sameCached = cachedAuth && cachedAuth.id === authUser.id ? cachedAuth : null;
+
+            if (sameCached && sameCached.role && sameCached.name) {
+                const fastUser = {
+                    id: authUser.id,
+                    email: authUser.email,
+                    name: sameCached.name,
+                    nickname: sameCached.nickname || 'Не задан',
+                    role: sameCached.role,
+                    isGuest: false
+                };
+                currentUserCache = fastUser;
+                setCachedAuthUser(fastUser);
+                refreshUserProfileInBackground(authUser, fastUser);
+                return fastUser;
+            }
+
+            let profile = null;
+            if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+                try {
+                    const profRes = await Promise.race([
+                        window.supabaseClient
+                            .from('profiles')
+                            .select('name,nickname,role')
+                            .eq('id', authUser.id)
+                            .limit(1)
+                            .then(r => r, () => null),
+                        new Promise(resolve => setTimeout(() => resolve(null), 1600))
+                    ]);
+                    if (profRes && !profRes.error && Array.isArray(profRes.data) && profRes.data.length > 0) {
+                        profile = profRes.data[0];
+                    }
+                } catch (profErr) {
+                    console.warn('Оффлайн / сбой загрузки профиля из Supabase:', profErr);
+                }
+            }
+
+            const userObj = {
+                id: authUser.id,
+                email: authUser.email,
+                name: (profile && profile.name) || (sameCached && sameCached.name) || (authUser.user_metadata && authUser.user_metadata.full_name) || authUser.email.split('@')[0],
+                nickname: (profile && profile.nickname) || (sameCached && sameCached.nickname) || 'Не задан',
+                role: (profile && profile.role) || (sameCached && sameCached.role) || fallbackRole,
+                isGuest: false
+            };
+
+            currentUserCache = userObj;
+            setCachedAuthUser(userObj);
+            return userObj;
+        } catch (err) {
+            console.error('❌ Ошибка в fetchCurrentUser:', err);
             if (cachedAuth) {
                 currentUserCache = cachedAuth;
                 return currentUserCache;
             }
-            currentUserCache = requireRealAuth ? null : GUEST_USER;
-            return currentUserCache;
+            return null;
         }
+    })().finally(() => {
+        currentUserInFlight = null;
+    });
 
-        const sessionPromise = window.supabaseClient.auth.getSession();
-        const timeoutPromise = new Promise(resolve => setTimeout(() => resolve({ data: { session: null }, error: { message: 'timeout' } }), 2000));
-        const res = await Promise.race([sessionPromise, timeoutPromise]);
-        const session = res?.data?.session;
-
-        if (!session) {
-            if (cachedAuth && (navigator.onLine === false || res?.error)) {
-                currentUserCache = cachedAuth;
-                return currentUserCache;
-            }
-            currentUserCache = requireRealAuth ? null : GUEST_USER;
-            return currentUserCache;
-        }
-
-        const authUser = session.user;
-        const emailLower = String(authUser.email || '').toLowerCase();
-        const fallbackRole = (emailLower === 'e.grinec@gmail.com' || emailLower === 'yevhenhrinets@gmail.com') ? 'root' : 'user';
-
-        let profile = null;
-        if (navigator.onLine !== false) {
-            try {
-                const { data: profiles, error: profileError } = await window.supabaseClient
-                    .from('profiles')
-                    .select('*')
-                    .eq('id', authUser.id);
-                if (!profileError && profiles && profiles.length > 0) {
-                    profile = profiles[0];
-                }
-            } catch (profErr) {
-                console.warn('Оффлайн / сбой загрузки профиля из Supabase:', profErr);
-            }
-        }
-
-        const userObj = {
-            id: authUser.id,
-            email: authUser.email,
-            name: profile?.name || cachedAuth?.name || authUser.user_metadata?.full_name || authUser.email.split('@')[0],
-            nickname: profile?.nickname || cachedAuth?.nickname || 'Не задан',
-            role: profile?.role || cachedAuth?.role || fallbackRole,
-            isGuest: false
-        };
-
-        currentUserCache = userObj;
-        setCachedAuthUser(userObj);
-        return userObj;
-    } catch (err) {
-        console.error('❌ Ошибка в fetchCurrentUser:', err);
-        if (cachedAuth) {
-            currentUserCache = cachedAuth;
-            return currentUserCache;
-        }
-        currentUserCache = requireRealAuth ? null : GUEST_USER;
-        return currentUserCache;
-    }
+    const resolved = await currentUserInFlight;
+    if (resolved && !resolved.isGuest) return resolved;
+    currentUserCache = requireRealAuth ? null : GUEST_USER;
+    return currentUserCache;
 }
 
 const ROOT_OWNER_EMAILS = ['yevhenhrinets@gmail.com', 'e.grinec@gmail.com'];
@@ -1434,51 +1513,78 @@ const HOUSE_SYNC_DIAGNOSTICS = {
     sessionUserId: null
 };
 
+let resolveDbUserInFlight = null;
+let resolveDbUserCache = null;
+let resolveDbUserCacheAt = 0;
+
 async function resolveAuthenticatedDbUser() {
-    HOUSE_SYNC_DIAGNOSTICS.lastAuthError = null;
-    if (window.supabaseClient && window.supabaseClient.auth) {
-        try {
-            let { data, error } = await window.supabaseClient.auth.getSession();
-            if ((!data || !data.session || !data.session.user) && typeof window.supabaseClient.auth.refreshSession === 'function') {
-                try {
-                    const refreshed = await window.supabaseClient.auth.refreshSession();
-                    if (refreshed && refreshed.data && refreshed.data.session) {
-                        data = refreshed.data;
-                        error = refreshed.error || null;
-                    }
-                } catch (e) {}
-            }
-            if (data && data.session && data.session.user && data.session.user.id) {
-                if (data.session.access_token) {
-                    cachedSupabaseAccessToken = data.session.access_token;
-                }
-                const authUser = data.session.user;
-                const emailLower = String(authUser.email || '').toLowerCase().trim();
-                const cached = getCachedAuthUser();
-                const fallbackRole = ROOT_OWNER_EMAILS.includes(emailLower) ? 'root' : 'user';
-                const cachedRole = (cached && cached.id === authUser.id && cached.role) ? cached.role : null;
-                const currentRole = (currentUserCache && currentUserCache.id === authUser.id && currentUserCache.role) ? currentUserCache.role : null;
-                HOUSE_SYNC_DIAGNOSTICS.sessionUserId = authUser.id;
-                return {
-                    id: authUser.id,
-                    email: authUser.email || '',
-                    role: currentRole || cachedRole || fallbackRole,
-                    isGuest: false
-                };
-            }
-            if (error) {
-                HOUSE_SYNC_DIAGNOSTICS.lastAuthError = error.message || String(error);
-            } else {
-                HOUSE_SYNC_DIAGNOSTICS.lastAuthError = 'Нет активного JWT-токена Supabase (выполните повторный вход через login).';
-            }
-        } catch (e) {
-            HOUSE_SYNC_DIAGNOSTICS.lastAuthError = e && e.message ? e.message : String(e);
-        }
-    } else {
-        HOUSE_SYNC_DIAGNOSTICS.lastAuthError = 'Supabase клиент не инициализирован.';
+    if (resolveDbUserCache && (Date.now() - resolveDbUserCacheAt) < 4000) {
+        return resolveDbUserCache;
     }
-    HOUSE_SYNC_DIAGNOSTICS.sessionUserId = null;
-    return null;
+    if (resolveDbUserInFlight) return resolveDbUserInFlight;
+
+    HOUSE_SYNC_DIAGNOSTICS.lastAuthError = null;
+    resolveDbUserInFlight = (async () => {
+        if (window.supabaseClient && window.supabaseClient.auth) {
+            try {
+                const sessRes = await Promise.race([
+                    window.supabaseClient.auth.getSession().then(r => r, e => ({ data: { session: null }, error: e })),
+                    new Promise(resolve => setTimeout(() => resolve({ data: { session: null }, error: { message: 'session_timeout' } }), 2200))
+                ]);
+                let data = sessRes ? sessRes.data : null;
+                let error = sessRes ? sessRes.error : null;
+
+                if ((!data || !data.session || !data.session.user) && typeof window.supabaseClient.auth.refreshSession === 'function') {
+                    try {
+                        const refreshed = await Promise.race([
+                            window.supabaseClient.auth.refreshSession().then(r => r, () => null),
+                            new Promise(resolve => setTimeout(() => resolve(null), 2200))
+                        ]);
+                        if (refreshed && refreshed.data && refreshed.data.session) {
+                            data = refreshed.data;
+                            error = refreshed.error || null;
+                        }
+                    } catch (e) {}
+                }
+                if (data && data.session && data.session.user && data.session.user.id) {
+                    if (data.session.access_token) {
+                        cachedSupabaseAccessToken = data.session.access_token;
+                    }
+                    const authUser = data.session.user;
+                    const emailLower = String(authUser.email || '').toLowerCase().trim();
+                    const cached = getCachedAuthUser();
+                    const fallbackRole = ROOT_OWNER_EMAILS.includes(emailLower) ? 'root' : 'user';
+                    const cachedRole = (cached && cached.id === authUser.id && cached.role) ? cached.role : null;
+                    const currentRole = (currentUserCache && currentUserCache.id === authUser.id && currentUserCache.role) ? currentUserCache.role : null;
+                    HOUSE_SYNC_DIAGNOSTICS.sessionUserId = authUser.id;
+                    const dbUserObj = {
+                        id: authUser.id,
+                        email: authUser.email || '',
+                        role: currentRole || cachedRole || fallbackRole,
+                        isGuest: false
+                    };
+                    resolveDbUserCache = dbUserObj;
+                    resolveDbUserCacheAt = Date.now();
+                    return dbUserObj;
+                }
+                if (error) {
+                    HOUSE_SYNC_DIAGNOSTICS.lastAuthError = error.message || String(error);
+                } else {
+                    HOUSE_SYNC_DIAGNOSTICS.lastAuthError = 'Нет активного JWT-токена Supabase (выполните повторный вход через login).';
+                }
+            } catch (e) {
+                HOUSE_SYNC_DIAGNOSTICS.lastAuthError = e && e.message ? e.message : String(e);
+            }
+        } else {
+            HOUSE_SYNC_DIAGNOSTICS.lastAuthError = 'Supabase клиент не инициализирован.';
+        }
+        HOUSE_SYNC_DIAGNOSTICS.sessionUserId = null;
+        return null;
+    })().finally(() => {
+        resolveDbUserInFlight = null;
+    });
+
+    return resolveDbUserInFlight;
 }
 
 function getHouseLayoutRowIdCacheKey(userId, room) {
@@ -1777,15 +1883,21 @@ async function fetchAllHouseLayoutsFromDb(roomIds = []) {
         if (!user) return {};
 
         const cleanRoomIds = Array.isArray(roomIds) ? roomIds.map(String).filter(Boolean) : [];
+        let shouldQueryLegacy = isHouseLayoutsTableMissing() || cleanRoomIds.length === 0;
 
         if (!isHouseLayoutsTableMissing() && cleanRoomIds.length > 0) {
-            try {
-                const { data, error } = await window.supabaseClient
+            const tableRes = await Promise.race([
+                window.supabaseClient
                     .from('house_layouts')
-                    .select('*')
+                    .select('room,layout,ts,updated_at')
                     .eq('user_id', user.id)
-                    .in('room', cleanRoomIds);
+                    .in('room', cleanRoomIds)
+                    .then(res => res, err => ({ data: null, error: err })),
+                new Promise(resolve => setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), 4500))
+            ]);
 
+            if (tableRes) {
+                const { data, error } = tableRes;
                 if (!error && Array.isArray(data)) {
                     clearHouseLayoutsTableMissing();
                     houseLayoutsTableReady = true;
@@ -1801,55 +1913,65 @@ async function fetchAllHouseLayoutsFromDb(roomIds = []) {
                             }
                         }
                     });
+                    if (Object.keys(tableMap).length === 0) {
+                        shouldQueryLegacy = true;
+                    }
                 } else if (error && isMissingTableError(error)) {
                     markHouseLayoutsTableMissing();
+                    shouldQueryLegacy = true;
                 }
-            } catch (e) {}
+            }
         }
 
-        let query = window.supabaseClient
-            .from('commands_history')
-            .select('id, raw_text, parameters, created_at')
-            .eq('created_by', user.id)
-            .eq('command', '__house_layout__')
-            .is('deleted_at', null)
-            .order('created_at', { ascending: false })
-            .limit(100);
+        if (shouldQueryLegacy) {
+            let histQuery = window.supabaseClient
+                .from('commands_history')
+                .select('id, raw_text, parameters, created_at')
+                .eq('created_by', user.id)
+                .eq('command', '__house_layout__')
+                .is('deleted_at', null)
+                .order('created_at', { ascending: false })
+                .limit(cleanRoomIds.length > 0 ? Math.max(10, cleanRoomIds.length * 3) : 50);
 
-        if (cleanRoomIds.length > 0) {
-            query = query.in('raw_text', cleanRoomIds.map(r => `__house_layout__:${r}`));
-        }
+            if (cleanRoomIds.length > 0) {
+                histQuery = histQuery.in('raw_text', cleanRoomIds.map(r => `__house_layout__:${r}`));
+            }
 
-        const { data: rows, error: histErr } = await query;
-        if (!histErr && Array.isArray(rows)) {
-            rows.forEach(row => {
-                const p = row && row.parameters;
-                const roomName = (p && p.room) || (row.raw_text ? String(row.raw_text).replace(/^__house_layout__:/, '') : '');
-                if (!roomName || !p || !p.layout) return;
-                if (row.id) {
-                    try {
-                        localStorage.setItem(getHouseLayoutRowIdCacheKey(user.id, roomName), String(row.id));
-                    } catch (e) {}
-                }
-                const updatedAt = p.updated_at || row.created_at || null;
-                const ts = Number(p.ts) || (updatedAt ? new Date(updatedAt).getTime() : 0);
-                const prev = resultMap[roomName];
-                const prevTs = prev ? (Number(prev.ts) || (prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0)) : 0;
-                if (!prev || ts >= prevTs) {
-                    resultMap[roomName] = { layout: p.layout, updatedAt, ts };
-                }
-            });
-        }
+            const histRes = await Promise.race([
+                histQuery.then(res => res, err => ({ data: null, error: err })),
+                new Promise(resolve => setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), 4500))
+            ]);
+            const { data: rows, error: histErr } = histRes || {};
+            if (!histErr && Array.isArray(rows)) {
+                rows.forEach(row => {
+                    const p = row && row.parameters;
+                    const roomName = (p && p.room) || (row.raw_text ? String(row.raw_text).replace(/^__house_layout__:/, '') : '');
+                    if (!roomName || !p || !p.layout) return;
+                    if (row.id) {
+                        try {
+                            localStorage.setItem(getHouseLayoutRowIdCacheKey(user.id, roomName), String(row.id));
+                        } catch (e) {}
+                    }
+                    const updatedAt = p.updated_at || row.created_at || null;
+                    const ts = Number(p.ts) || (updatedAt ? new Date(updatedAt).getTime() : 0);
+                    const prev = resultMap[roomName];
+                    const prevTs = prev ? (Number(prev.ts) || (prev.updatedAt ? new Date(prev.updatedAt).getTime() : 0)) : 0;
+                    if (!prev || ts >= prevTs) {
+                        resultMap[roomName] = { layout: p.layout, updatedAt, ts };
+                    }
+                });
+            }
 
-        // Если таблица house_layouts существует, автоматически переносим в неё расклады из legacy commands_history
-        if (houseLayoutsTableReady) {
-            for (const roomName of Object.keys(resultMap)) {
-                const chosen = resultMap[roomName];
-                const inTable = tableMap[roomName];
-                if (chosen && chosen.layout && (!inTable || Number(chosen.ts || 0) > Number(inTable.ts || 0))) {
-                    const chosenTs = Number(chosen.ts || Date.now());
-                    const updatedAt = chosen.updatedAt || new Date(chosenTs).toISOString();
-                    upsertHouseLayoutRow(user, roomName, chosen.layout, chosenTs, updatedAt).catch(() => {});
+            // Если таблица house_layouts существует, автоматически переносим в неё расклады из legacy commands_history
+            if (houseLayoutsTableReady) {
+                for (const roomName of Object.keys(resultMap)) {
+                    const chosen = resultMap[roomName];
+                    const inTable = tableMap[roomName];
+                    if (chosen && chosen.layout && (!inTable || Number(chosen.ts || 0) > Number(inTable.ts || 0))) {
+                        const chosenTs = Number(chosen.ts || Date.now());
+                        const updatedAt = chosen.updatedAt || new Date(chosenTs).toISOString();
+                        upsertHouseLayoutRow(user, roomName, chosen.layout, chosenTs, updatedAt).catch(() => {});
+                    }
                 }
             }
         }
@@ -2266,19 +2388,29 @@ function hlFindFreeRoomRect(existingRooms, w, h, preferredCol = null, preferredR
         return { ok: true, rect: { col: 0, row: 0, w: rw, h: rh } };
     }
 
-    const maxX = Math.max(16, ...rooms.map(r => r.col + r.w)) + rw + 2;
-    const maxY = Math.max(16, ...rooms.map(r => r.row + r.h)) + rh + 2;
+    let baseMaxW = 0;
+    let baseMaxH = 0;
+    for (let i = 0; i < rooms.length; i++) {
+        const xr = rooms[i];
+        if (!xr) continue;
+        if (xr.col + xr.w > baseMaxW) baseMaxW = xr.col + xr.w;
+        if (xr.row + xr.h > baseMaxH) baseMaxH = xr.row + xr.h;
+    }
+
+    const maxX = Math.max(16, baseMaxW) + rw + 2;
+    const maxY = Math.max(16, baseMaxH) + rh + 2;
 
     const countAdjacentCells = (cand) => {
         let touch = 0;
-        rooms.forEach(r => {
+        for (let i = 0; i < rooms.length; i++) {
+            const r = rooms[i];
             if (cand.col + cand.w === r.col || r.col + r.w === cand.col) {
                 touch += Math.max(0, Math.min(cand.row + cand.h, r.row + r.h) - Math.max(cand.row, r.row));
             }
             if (cand.row + cand.h === r.row || r.row + r.h === cand.row) {
                 touch += Math.max(0, Math.min(cand.col + cand.w, r.col + r.w) - Math.max(cand.col, r.col));
             }
-        });
+        }
         return touch;
     };
 
@@ -2290,8 +2422,8 @@ function hlFindFreeRoomRect(existingRooms, w, h, preferredCol = null, preferredR
             if (rooms.some(other => hlDoRoomRectsOverlap(cand, other))) continue;
             const touch = countAdjacentCells(cand);
             const hasDoorTouch = touch >= 2 ? 0 : 100;
-            const boundingW = Math.max(c + rw, ...rooms.map(x => x.col + x.w));
-            const boundingH = Math.max(r + rh, ...rooms.map(x => x.row + x.h));
+            const boundingW = c + rw > baseMaxW ? c + rw : baseMaxW;
+            const boundingH = r + rh > baseMaxH ? r + rh : baseMaxH;
             const score = hasDoorTouch + (boundingW * boundingH) * 0.1 + r * 0.5 + c * 0.3;
             if (score < bestScore) {
                 bestScore = score;
@@ -2555,112 +2687,235 @@ async function syncUserHousesToDb(user, state) {
     }
 }
 
+let syncUserHousesInFlight = null;
+
 async function syncUserHousesFromDb(user) {
     if (!user || user.isGuest || !user.id || user.id === 'guest') return null;
-    let localState = loadUserHousesState(user);
+    if (syncUserHousesInFlight) return syncUserHousesInFlight;
 
-    // Если есть неотправленные локальные изменения — сначала отправляем их в облако
-    try {
-        const pendingRaw = localStorage.getItem(`${USER_HOUSES_PENDING_PREFIX}::${user.id}`);
-        if (pendingRaw) {
-            const pendingState = JSON.parse(pendingRaw);
-            if (pendingState && Array.isArray(pendingState.houses)) {
-                await syncUserHousesToDb(user, pendingState);
-                localState = loadUserHousesState(user);
+    syncUserHousesInFlight = (async () => {
+        let localState = loadUserHousesState(user);
+
+        // Если есть неотправленные локальные изменения — сначала отправляем их в облако
+        try {
+            const pendingRaw = localStorage.getItem(`${USER_HOUSES_PENDING_PREFIX}::${user.id}`);
+            if (pendingRaw) {
+                const pendingState = JSON.parse(pendingRaw);
+                if (pendingState && Array.isArray(pendingState.houses)) {
+                    await syncUserHousesToDb(user, pendingState);
+                    localState = loadUserHousesState(user);
+                }
             }
+        } catch (e) {}
+
+        if (!window.supabaseClient || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+            return localState;
+        }
+
+        try {
+            const dbUser = await resolveAuthenticatedDbUser();
+            if (!dbUser || !dbUser.id) {
+                HOUSE_SYNC_DIAGNOSTICS.lastHousesSyncError = HOUSE_SYNC_DIAGNOSTICS.lastAuthError || 'Нет активной сессии Supabase.';
+                applyHouseNavVisibility(user);
+                return localState;
+            }
+            const uid = dbUser.id;
+
+            let tableState = null;
+            let tableTs = 0;
+            let userHousesTableReady = false;
+            let queryError = null;
+            let shouldQueryLegacy = isUserHousesTableMissing();
+
+            if (!isUserHousesTableMissing()) {
+                const uhRes = await Promise.race([
+                    window.supabaseClient
+                        .from('user_houses')
+                        .select('houses,ts,updated_at')
+                        .eq('user_id', uid)
+                        .limit(1)
+                        .then(res => res, err => ({ data: null, error: err })),
+                    new Promise(resolve => setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), 4500))
+                ]);
+
+                if (uhRes) {
+                    const { data: uhRows, error: uhErr } = uhRes;
+                    if (!uhErr && Array.isArray(uhRows)) {
+                        clearUserHousesTableMissing();
+                        userHousesTableReady = true;
+                        if (uhRows[0] && Array.isArray(uhRows[0].houses)) {
+                            tableTs = Number(uhRows[0].ts || (uhRows[0].updated_at ? new Date(uhRows[0].updated_at).getTime() : 0));
+                            tableState = {
+                                version: 2,
+                                updatedAt: uhRows[0].updated_at || new Date(tableTs || Date.now()).toISOString(),
+                                ts: tableTs,
+                                houses: uhRows[0].houses
+                            };
+                        } else {
+                            shouldQueryLegacy = true;
+                        }
+                    } else if (uhErr && isMissingTableError(uhErr)) {
+                        markUserHousesTableMissing();
+                        shouldQueryLegacy = true;
+                    } else if (uhErr) {
+                        queryError = uhErr;
+                    }
+                }
+            }
+
+            let legacyState = null;
+            let legacyTs = 0;
+            if (shouldQueryLegacy && !queryError) {
+                const legacyRes = await Promise.race([
+                    window.supabaseClient
+                        .from('commands_history')
+                        .select('parameters, created_at')
+                        .eq('created_by', uid)
+                        .eq('command', '__user_houses__')
+                        .eq('raw_text', '__user_houses__')
+                        .is('deleted_at', null)
+                        .order('created_at', { ascending: false })
+                        .limit(1)
+                        .then(res => res, err => ({ data: null, error: err })),
+                    new Promise(resolve => setTimeout(() => resolve({ data: null, error: { message: 'timeout' } }), 4500))
+                ]);
+                const { data: rows, error } = legacyRes || {};
+                if (error && !queryError) queryError = error;
+
+                if (!error && rows && rows[0] && rows[0].parameters && Array.isArray(rows[0].parameters.houses)) {
+                    legacyState = rows[0].parameters;
+                    legacyTs = Number(legacyState.ts || (legacyState.updatedAt ? new Date(legacyState.updatedAt).getTime() : 0) || (rows[0].created_at ? new Date(rows[0].created_at).getTime() : 0));
+                }
+            }
+
+            const remote = (legacyTs > tableTs && legacyState) ? legacyState : (tableState || legacyState);
+            const remoteTs = Math.max(tableTs, legacyTs);
+            const localTs = (localState && localState._isDefaultUntouched) ? 0 : Number((localState && (localState.ts || (localState.updatedAt ? new Date(localState.updatedAt).getTime() : 0))) || 0);
+
+            if (remote && (remoteTs > localTs || (localState && localState._isDefaultUntouched))) {
+                saveUserHousesStateLocal(user, remote);
+                localState = loadUserHousesState(user);
+                if (userHousesTableReady && (!tableState || legacyTs > tableTs)) {
+                    await syncUserHousesToDb(user, localState);
+                }
+            } else if (localState && !localState._isDefaultUntouched && !queryError && (!remote || localTs > remoteTs || (userHousesTableReady && !tableState))) {
+                // Записываем дома пользователя в таблицу БД только если запрос прошёл без ошибок и локальное состояние было реально изменено
+                await syncUserHousesToDb(user, localState);
+            }
+            HOUSE_SYNC_DIAGNOSTICS.lastSyncAt = new Date().toISOString();
+        } catch (e) {
+            HOUSE_SYNC_DIAGNOSTICS.lastHousesSyncError = e && e.message ? e.message : String(e);
+        }
+
+        applyHouseNavVisibility(user);
+        return localState;
+    })().finally(() => {
+        syncUserHousesInFlight = null;
+    });
+
+    return syncUserHousesInFlight;
+}
+
+let bgHouseCloudSyncTimer = null;
+let bgHouseCloudSyncInFlight = false;
+let bgHouseCloudSyncQueued = null;
+
+function scheduleBackgroundHouseAndLayoutSync(user, state, room, payload, nowTs) {
+    if (!user || user.isGuest || !user.id || user.id === 'guest') return;
+    try {
+        if (state) {
+            localStorage.setItem(`${USER_HOUSES_PENDING_PREFIX}::${user.id}`, JSON.stringify(state));
+        }
+        if (room && room.id && payload) {
+            const pendingMap = getPendingHouseLayouts(user.id);
+            pendingMap[room.id] = {
+                room: room.id,
+                layout: payload,
+                user_id: user.id,
+                updatedAt: new Date(nowTs).toISOString(),
+                ts: nowTs
+            };
+            savePendingHouseLayouts(pendingMap, user.id);
         }
     } catch (e) {}
 
-    if (!window.supabaseClient || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-        return localState;
-    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    bgHouseCloudSyncQueued = { user, state };
+    if (bgHouseCloudSyncTimer) clearTimeout(bgHouseCloudSyncTimer);
+    bgHouseCloudSyncTimer = setTimeout(async () => {
+        bgHouseCloudSyncTimer = null;
+        if (bgHouseCloudSyncInFlight) return;
+        bgHouseCloudSyncInFlight = true;
+        try {
+            while (bgHouseCloudSyncQueued) {
+                const job = bgHouseCloudSyncQueued;
+                bgHouseCloudSyncQueued = null;
+                let latestState = loadUserHousesState(job.user) || job.state;
+                try {
+                    const pendingRaw = localStorage.getItem(`${USER_HOUSES_PENDING_PREFIX}::${job.user.id}`);
+                    if (pendingRaw) {
+                        const parsedPending = JSON.parse(pendingRaw);
+                        if (parsedPending && Array.isArray(parsedPending.houses)) {
+                            latestState = parsedPending;
+                        }
+                    }
+                } catch (e) {}
+                await Promise.all([
+                    latestState ? syncUserHousesToDb(job.user, latestState).catch(() => false) : Promise.resolve(false),
+                    flushPendingHouseLayouts().catch(() => 0)
+                ]);
+            }
+        } finally {
+            bgHouseCloudSyncInFlight = false;
+            if (bgHouseCloudSyncQueued) {
+                scheduleBackgroundHouseAndLayoutSync(bgHouseCloudSyncQueued.user, bgHouseCloudSyncQueued.state, null, null, Date.now());
+            }
+        }
+    }, 240);
+}
 
+function flushPendingUserHousesKeepalive(userOverride = null) {
     try {
-        const dbUser = await resolveAuthenticatedDbUser();
-        if (!dbUser || !dbUser.id) {
-            HOUSE_SYNC_DIAGNOSTICS.lastHousesSyncError = HOUSE_SYNC_DIAGNOSTICS.lastAuthError || 'Нет активной сессии Supabase.';
-            applyHouseNavVisibility(user);
-            return localState;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        const uid = resolveUserSyncIdHint(userOverride);
+        if (!uid || uid === 'guest') return;
+        const pendingRaw = localStorage.getItem(`${USER_HOUSES_PENDING_PREFIX}::${uid}`);
+        if (!pendingRaw) return;
+        const state = JSON.parse(pendingRaw);
+        if (!state || !Array.isArray(state.houses)) return;
+        const apiUrl = window.SUPABASE_URL;
+        const apiKey = window.SUPABASE_ANON_KEY;
+        const bearer = cachedSupabaseAccessToken || apiKey;
+        if (!apiUrl || !apiKey || isUserHousesTableMissing()) return;
+        const tsNum = Number(state.ts || Date.now());
+        const updatedAt = state.updatedAt || new Date(tsNum).toISOString();
+        const body = JSON.stringify([{
+            user_id: uid,
+            houses: state.houses,
+            ts: tsNum,
+            updated_at: updatedAt
+        }]);
+        if (body.length < 60000) {
+            fetch(`${apiUrl}/rest/v1/user_houses?on_conflict=user_id`, {
+                method: 'POST',
+                keepalive: true,
+                headers: {
+                    'apikey': apiKey,
+                    'Authorization': `Bearer ${bearer}`,
+                    'Content-Type': 'application/json',
+                    'Prefer': 'resolution=merge-duplicates,return=minimal'
+                },
+                body
+            }).catch(() => {});
         }
-        const uid = dbUser.id;
-
-        let tableState = null;
-        let tableTs = 0;
-        let userHousesTableReady = false;
-        let queryError = null;
-
-        if (!isUserHousesTableMissing()) {
-            const { data: uhRows, error: uhErr } = await window.supabaseClient
-                .from('user_houses')
-                .select('*')
-                .eq('user_id', uid)
-                .limit(1);
-
-            if (!uhErr && Array.isArray(uhRows)) {
-                clearUserHousesTableMissing();
-                userHousesTableReady = true;
-                if (uhRows[0] && Array.isArray(uhRows[0].houses)) {
-                    tableTs = Number(uhRows[0].ts || (uhRows[0].updated_at ? new Date(uhRows[0].updated_at).getTime() : 0));
-                    tableState = {
-                        version: 2,
-                        updatedAt: uhRows[0].updated_at || new Date(tableTs || Date.now()).toISOString(),
-                        ts: tableTs,
-                        houses: uhRows[0].houses
-                    };
-                }
-            } else if (uhErr && isMissingTableError(uhErr)) {
-                markUserHousesTableMissing();
-            } else if (uhErr) {
-                queryError = uhErr;
-            }
-        }
-
-        let legacyState = null;
-        let legacyTs = 0;
-        const { data: rows, error } = await window.supabaseClient
-            .from('commands_history')
-            .select('parameters, created_at')
-            .eq('created_by', uid)
-            .eq('command', '__user_houses__')
-            .eq('raw_text', '__user_houses__')
-            .is('deleted_at', null)
-            .order('created_at', { ascending: false })
-            .limit(1);
-
-        if (error && !queryError) queryError = error;
-
-        if (!error && rows && rows[0] && rows[0].parameters && Array.isArray(rows[0].parameters.houses)) {
-            legacyState = rows[0].parameters;
-            legacyTs = Number(legacyState.ts || (legacyState.updatedAt ? new Date(legacyState.updatedAt).getTime() : 0) || (rows[0].created_at ? new Date(rows[0].created_at).getTime() : 0));
-        }
-
-        const remote = (legacyTs > tableTs && legacyState) ? legacyState : (tableState || legacyState);
-        const remoteTs = Math.max(tableTs, legacyTs);
-        const localTs = (localState && localState._isDefaultUntouched) ? 0 : Number((localState && (localState.ts || (localState.updatedAt ? new Date(localState.updatedAt).getTime() : 0))) || 0);
-
-        if (remote && (remoteTs > localTs || (localState && localState._isDefaultUntouched))) {
-            saveUserHousesStateLocal(user, remote);
-            localState = loadUserHousesState(user);
-            if (userHousesTableReady && (!tableState || legacyTs > tableTs)) {
-                await syncUserHousesToDb(user, localState);
-            }
-        } else if (localState && !localState._isDefaultUntouched && !queryError && (!remote || localTs > remoteTs || (userHousesTableReady && !tableState))) {
-            // Записываем дома пользователя в таблицу БД только если запрос прошёл без ошибок и локальное состояние было реально изменено
-            await syncUserHousesToDb(user, localState);
-        }
-        HOUSE_SYNC_DIAGNOSTICS.lastSyncAt = new Date().toISOString();
-    } catch (e) {
-        HOUSE_SYNC_DIAGNOSTICS.lastHousesSyncError = e && e.message ? e.message : String(e);
-    }
-
-    applyHouseNavVisibility(user);
-    return localState;
+    } catch (e) {}
 }
 
 window.UserHousesSync = {
     getState: (user) => loadUserHousesState(user),
     syncFromDb: syncUserHousesFromDb,
     syncToDb: syncUserHousesToDb,
+    flushPendingKeepalive: flushPendingUserHousesKeepalive,
     getDiagnostics: () => ({ ...HOUSE_SYNC_DIAGNOSTICS }),
     getSetupSql: getHousesDatabaseSetupSql,
     isTableMissing: isUserHousesTableMissing,
@@ -4156,7 +4411,7 @@ window.UserHousesSync = {
             synced
         };
     },
-    applyRoomsLayout: async (user, houseRef, nextRoomsList, liveRoom = null) => {
+    applyRoomsLayout: async (user, houseRef, nextRoomsList, liveRoom = null, options = {}) => {
         if (!user || user.isGuest || !user.id || user.id === 'guest') {
             throw new Error('Требуется авторизация через Google (`login`).');
         }
@@ -4378,6 +4633,20 @@ window.UserHousesSync = {
         state.ts = nowTs;
         state.updatedAt = nowIso;
         saveUserHousesStateLocal(user, state);
+
+        if (options && options.asyncCloud) {
+            const payload = hlSaveRoomLayoutLocalOnly(user, room, nowTs);
+            scheduleBackgroundHouseAndLayoutSync(user, state, room, payload, nowTs);
+            return {
+                house,
+                room,
+                rooms: normalizedNext,
+                isPure2x2Quad,
+                movedItemsCount,
+                synced: typeof navigator === 'undefined' || navigator.onLine !== false
+            };
+        }
+
         const cloudOk = await syncUserHousesToDb(user, state);
         const persisted = await hlPersistRoomLayout(user, house, room, { asyncCloud: false, customTs: nowTs });
         return {
@@ -7934,11 +8203,15 @@ if (typeof window !== 'undefined') {
                         clearCurrentUserCache();
                         applyHouseNavVisibility(null);
                     } else if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'INITIAL_SESSION') && session && session.user) {
-                        if (!currentUserCache || currentUserCache.isGuest || currentUserCache.id !== session.user.id) {
-                            clearCurrentUserCache();
-                        }
                         if (session.access_token) {
                             cachedSupabaseAccessToken = session.access_token;
+                        }
+                        if (currentUserCache && !currentUserCache.isGuest && currentUserCache.id === session.user.id) {
+                            applyHouseNavVisibility(currentUserCache);
+                            return;
+                        }
+                        if (currentUserCache && currentUserCache.id !== session.user.id) {
+                            clearCurrentUserCache();
                         }
                         fetchCurrentUser().then((u) => {
                             applyHouseNavVisibility(u);
@@ -7955,6 +8228,9 @@ if (typeof window !== 'undefined') {
             attachGlobalAuthSync();
             const cached = getCachedAuthUser();
             updateGlobalAuthBadge(cached);
+            if (cached) {
+                applyHouseNavVisibility(cached);
+            }
             if (typeof fetchCurrentUser === 'function') {
                 fetchCurrentUser().then((u) => applyHouseNavVisibility(u)).catch(() => applyHouseNavVisibility(null));
             } else {
@@ -7976,7 +8252,7 @@ if (typeof window !== 'undefined') {
     const BG_ENABLED_KEY = 'terminal_bg_mode_enabled';
     const BG_DISMISSED_KEY = 'terminal_bg_prompt_dismissed';
     const BG_WAKELOCK_PREF_KEY = 'terminal_bg_wakelock_pref';
-    const BG_SW_URL = '/service-worker.js?v=20261128_1';
+    const BG_SW_URL = '/service-worker.js?v=20261207_3';
 
     let deferredInstallPrompt = null;
     let activeWakeLock = null;
