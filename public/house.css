@@ -197,6 +197,9 @@ body.theme-light .room-label {
     overflow: hidden;
     flex-shrink: 0;
     touch-action: pan-x pan-y;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
 }
 
 .room-board.has-flex-void {
@@ -232,6 +235,17 @@ body.theme-light .room-board.has-flex-void {
     inset: 0;
     pointer-events: none;
     z-index: 1;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    -webkit-touch-callout: none !important;
+}
+
+.house-quadrants-overlay *,
+.house-quad-tag {
+    pointer-events: none !important;
+    user-select: none !important;
+    -webkit-user-select: none !important;
+    -webkit-touch-callout: none !important;
 }
 
 .house-quad {

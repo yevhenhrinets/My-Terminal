@@ -1170,7 +1170,7 @@
             const tint = tints[idx % tints.length];
             const icon = r.tagIcon ? `${r.tagIcon} ` : '🚪 ';
             html += `<div class="house-flex-room" data-room-id="${escapeHtml(r.id || '')}" style="left:${leftPct}%;top:${topPct}%;width:${wPct}%;height:${hPct}%;--room-tint:${tint};">
-                <span class="house-quad-tag" style="left: 8px; bottom: 8px;">${escapeHtml(icon + (r.name || 'Комната'))} (${r.w}×${r.h})</span>
+                <span class="house-quad-tag" style="left: 8px; top: 8px;">${escapeHtml(icon + (r.name || 'Комната'))} (${r.w}×${r.h})</span>
             </div>`;
         });
 
@@ -1231,7 +1231,7 @@
                 }
 
                 const tagHtml = roomObj
-                    ? `<span class="house-quad-tag" style="left: 8px; bottom: 8px;">🚪 ${escapeHtml(roomObj.name)} (8×8)</span>`
+                    ? `<span class="house-quad-tag" style="left: 8px; top: 8px;">🚪 ${escapeHtml(roomObj.name)} (8×8)</span>`
                     : '';
 
                 html += `<div class="house-dyn-quad${roomObj ? ' has-dyn-room' : ''}" data-room-id="${roomObj ? escapeHtml(roomObj.id || '') : ''}" style="left:${leftPct}%;top:${topPct}%;width:${cellW.toFixed(4)}%;height:${cellH.toFixed(4)}%;${borderR}${borderB}">
@@ -1586,10 +1586,10 @@
         };
 
         const slotDefs = [
-            { slot: 'tl', coords: [0, 0], tagStyle: 'left: 8px; bottom: 8px;' },
-            { slot: 'tr', coords: [1, 0], tagStyle: 'right: 8px; bottom: 8px;' },
-            { slot: 'bl', coords: [0, 1], tagStyle: 'left: 8px; bottom: 8px;' },
-            { slot: 'br', coords: [1, 1], tagStyle: 'right: 8px; bottom: 8px;' }
+            { slot: 'tl', coords: [0, 0], tagStyle: 'left: 8px; top: 8px;' },
+            { slot: 'tr', coords: [1, 0], tagStyle: 'left: 8px; top: 8px;' },
+            { slot: 'bl', coords: [0, 1], tagStyle: 'left: 8px; top: 8px;' },
+            { slot: 'br', coords: [1, 1], tagStyle: 'left: 8px; top: 8px;' }
         ];
 
         const atSlot = {};
@@ -3240,6 +3240,12 @@
 
         document.addEventListener('contextmenu', e => {
             if (e.target && e.target.closest && (e.target.closest('.room-item') || e.target.closest('.room-board'))) {
+                e.preventDefault();
+            }
+        });
+
+        document.addEventListener('selectstart', e => {
+            if (e.target && e.target.closest && (e.target.closest('.room-board') || e.target.closest('.house-quadrants-overlay') || e.target.closest('.house-quad-tag'))) {
                 e.preventDefault();
             }
         });
