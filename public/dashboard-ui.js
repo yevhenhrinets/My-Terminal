@@ -42,7 +42,7 @@ async function initDashboard() {
             { queue_group_id: 2, building_name: 'Уход', icon: '👶', tasks: [{ name: 'Памперс', duration: 60 }] },
             { queue_group_id: 3, building_name: 'Стиральная машина', icon: '🧺', tasks: [{ name: 'Стирка', duration: 180 }] },
             { queue_group_id: 4, building_name: 'Кресло', icon: '🪑', tasks: [{ name: 'Отдых', duration: 120 }] },
-            { queue_group_id: 5, building_name: 'Ребёнок', icon: '🍼', tasks: [{ name: 'Покормить', duration: 60 }, { name: 'Памперс', duration: 60 }] },
+            { queue_group_id: 5, building_name: 'Ребёнок', icon: '👶', tasks: [{ name: 'Покормить', duration: 60 }, { name: 'Памперс', duration: 60 }] },
             { queue_group_id: 6, building_name: 'Телевизор', icon: '📺', tasks: [{ name: 'Сериал', duration: 300 }] },
             { queue_group_id: 8, building_name: 'Мультиварка', icon: '🍲', tasks: [{ name: 'Плов', duration: 240 }, { name: 'Каша', duration: 180 }] },
             { queue_group_id: 10, building_name: 'Роутер', icon: '📡', tasks: [{ name: 'Перезагрузка', duration: 30 }] }
@@ -256,10 +256,69 @@ function initNotifications() {
     }
 }
 
+let selectedBuildingQueueId = (typeof targetQueueId !== 'undefined' && targetQueueId !== null)
+    ? Number(targetQueueId)
+    : null;
+let isWarehouseOpen = false;
+
+function toggleDashboardBuilding(queueId) {
+    const numId = Number(queueId);
+    if (selectedBuildingQueueId === numId) {
+        selectedBuildingQueueId = null;
+    } else {
+        selectedBuildingQueueId = numId;
+    }
+    renderBuildingControls();
+}
+
+function closeDashboardBuilding() {
+    selectedBuildingQueueId = null;
+    renderBuildingControls();
+}
+
+function toggleDashboardWarehouse() {
+    isWarehouseOpen = !isWarehouseOpen;
+    renderInventory();
+}
+
+window.toggleDashboardBuilding = toggleDashboardBuilding;
+window.closeDashboardBuilding = closeDashboardBuilding;
+window.toggleDashboardWarehouse = toggleDashboardWarehouse;
+
+function getTaskWarehouseCount(taskName) {
+    const invSource = (typeof allInventoryData !== 'undefined' && Array.isArray(allInventoryData) && allInventoryData.length > 0)
+        ? allInventoryData
+        : (localInventoryData || []);
+    const targetLower = String(taskName || '').trim().toLowerCase();
+    if (!targetLower) return 0;
+
+    let total = 0;
+    invSource.forEach(item => {
+        if (!item) return;
+        const itemLower = String(item.name || '').trim().toLowerCase();
+        const isMatch = (
+            itemLower === targetLower ||
+            (targetLower === 'вытереть' && itemLower === 'вытерто') ||
+            (targetLower === 'прогулка 10 м' && itemLower === 'прогулка')
+        );
+        if (isMatch) {
+            const cnt = Number(item.count);
+            total += isNaN(cnt) ? 1 : Math.max(0, cnt);
+        }
+    });
+    return total;
+}
+
+function getBuildingDisplayIcon(buildingObj) {
+    if (!buildingObj) return '🏭';
+    if (buildingObj.icon && String(buildingObj.icon).trim()) return String(buildingObj.icon).trim();
+    return getItemEmoji(buildingObj.building_name) || '🏭';
+}
+
 function renderUI() {
-    renderBuildingControls(); // 👈 Динамические кнопки запуска
+    renderBuildingControls(); // 👈 Визуальные постройки и таймауты выбранной постройки
     renderQueues();           // 👈 Активные очереди
-    renderInventory();        // 👈 Готовый склад
+    renderInventory();        // 👈 Готовый склад (по клику на кнопку)
 }
 
 // РЕНДЕР ДИНАМИЧЕСКИХ ПОСТРОЕК И КНОПОК
@@ -275,6 +334,10 @@ function renderBuildingControls() {
         return;
     }
 
+    if (selectedBuildingQueueId !== null && !localBuildingsData.some(b => Number(b.queue_group_id) === Number(selectedBuildingQueueId))) {
+        selectedBuildingQueueId = (typeof targetQueueId !== 'undefined' && targetQueueId !== null) ? Number(targetQueueId) : null;
+    }
+
     const uid = (typeof currentUser !== 'undefined' && currentUser && currentUser.id) ? currentUser.id : 'guest';
     const hasCooldownHelper = Boolean(window.TaskCooldowns && typeof window.TaskCooldowns.getRule === 'function');
     const hasLaunchCostHelper = Boolean(window.TaskLaunchCosts && typeof window.TaskLaunchCosts.getRule === 'function');
@@ -287,6 +350,7 @@ function renderBuildingControls() {
     const seenStripKeys = new Set();
 
     localBuildingsData.forEach(b => {
+        const isOpen = selectedBuildingQueueId !== null && Number(b.queue_group_id) === Number(selectedBuildingQueueId);
         const taskSigs = [];
         if (b.tasks && b.tasks.length > 0) {
             b.tasks.forEach((t, idx) => {
@@ -303,8 +367,10 @@ function renderBuildingControls() {
                         const cd = window.TaskCooldowns.getState(t.name, uid);
                         if (cd && cd.active) {
                             mode = 'cooldown';
-                            const domKey = `${rule.key}_${b.queue_group_id}_${idx}`;
-                            timerUpdates.push({ domId: `cooldown-timer-${domKey}`, text: `⏳ ${cd.formatted}` });
+                            if (isOpen) {
+                                const domKey = `${rule.key}_${b.queue_group_id}_${idx}`;
+                                timerUpdates.push({ domId: `cooldown-timer-${domKey}`, text: `⏳ ${cd.formatted}` });
+                            }
                             if (!seenStripKeys.has(rule.key)) {
                                 seenStripKeys.add(rule.key);
                                 stripParts.push({
@@ -317,17 +383,18 @@ function renderBuildingControls() {
                     }
                 }
                 let costSig = '';
-                if (hasLaunchCostHelper) {
+                if (isOpen && hasLaunchCostHelper) {
                     const cRule = window.TaskLaunchCosts.getRule(t.name, b.building_name);
                     if (cRule) {
                         const cAvail = window.TaskLaunchCosts.checkAvailability(cRule, costInvSource);
                         costSig = ':cost=' + (cAvail.ok ? '1' : '0') + '_' + cAvail.items.map(i => i.available).join('/');
                     }
                 }
-                taskSigs.push(`${t.name}:${t.duration}:${mode}${costSig}`);
+                const stockSig = isOpen ? `:s=${getTaskWarehouseCount(t.name)}` : '';
+                taskSigs.push(`${t.name}:${t.duration}:${mode}${costSig}${stockSig}`);
             });
         }
-        structParts.push(`${b.queue_group_id}:${b.building_name}:${taskSigs.join(',')}`);
+        structParts.push(`${b.queue_group_id}:${b.building_name}:${getBuildingDisplayIcon(b)}:${isOpen ? '1' : '0'}:${taskSigs.join(',')}`);
     });
 
     const activeStripAll = hasCooldownHelper && typeof window.TaskCooldowns.getAllActive === 'function'
@@ -344,7 +411,7 @@ function renderBuildingControls() {
         }
     });
 
-    const nextCtrlSig = `${structParts.join('|')}||strip:${stripParts.map(s => s.key).join(',')}`;
+    const nextCtrlSig = `sel:${selectedBuildingQueueId === null ? 'none' : selectedBuildingQueueId}||${structParts.join('|')}||strip:${stripParts.map(s => s.key).join(',')}`;
 
     if (container.dataset.ctrlSig === nextCtrlSig) {
         timerUpdates.forEach(u => {
@@ -366,19 +433,36 @@ function renderBuildingControls() {
         html += `<div class="cooldown-strip">⏳ Кулдаун: ${stripBadges}</div>`;
     }
 
+    html += '<div class="buildings-picker">';
     localBuildingsData.forEach(b => {
-        const icon = b.icon || '🏭';
-        html += `<div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-            <span class="building-label">
-                ${icon} ${b.building_name}:
-            </span>`;
+        const icon = getBuildingDisplayIcon(b);
+        const isSelected = selectedBuildingQueueId !== null && Number(b.queue_group_id) === Number(selectedBuildingQueueId);
+        html += `<button type="button" class="building-tile-btn ${isSelected ? 'is-active' : ''}" aria-expanded="${isSelected ? 'true' : 'false'}" onclick="toggleDashboardBuilding(${b.queue_group_id})">
+            <span class="building-tile-icon">${icon}</span>
+            <span class="building-tile-name">${b.building_name}</span>
+        </button>`;
+    });
+    html += '</div>';
 
-        if (b.tasks && b.tasks.length > 0) {
-            b.tasks.forEach((t, idx) => {
+    const activeBuilding = selectedBuildingQueueId !== null
+        ? localBuildingsData.find(b => Number(b.queue_group_id) === Number(selectedBuildingQueueId))
+        : null;
+
+    if (activeBuilding) {
+        const activeIcon = getBuildingDisplayIcon(activeBuilding);
+        html += `<div class="building-tasks-panel">
+            <div class="building-tasks-header">
+                <span class="building-tasks-title">${activeIcon} ${activeBuilding.building_name}</span>
+                <button type="button" class="building-tasks-close" onclick="closeDashboardBuilding()" title="Свернуть постройку">✕ Свернуть</button>
+            </div>`;
+
+        if (activeBuilding.tasks && activeBuilding.tasks.length > 0) {
+            html += '<div class="building-tasks-list">';
+            activeBuilding.tasks.forEach((t, idx) => {
                 const taskIcon = t.icon || getItemEmoji(t.name);
                 const safeName = String(t.name || '').replace(/'/g, "\\'");
                 const rule = hasCooldownHelper ? window.TaskCooldowns.getRule(t.name) : null;
-                const costRule = hasLaunchCostHelper ? window.TaskLaunchCosts.getRule(t.name, b.building_name) : null;
+                const costRule = hasLaunchCostHelper ? window.TaskLaunchCosts.getRule(t.name, activeBuilding.building_name) : null;
                 let btnClass = 'btn-action';
                 let btnExtra = '';
                 let btnTitle = '';
@@ -386,7 +470,7 @@ function renderBuildingControls() {
                 if (costRule) {
                     const costAvail = window.TaskLaunchCosts.checkAvailability(costRule, costInvSource);
                     const costSummary = costAvail.items.map(c => `${c.emoji} ${c.label}: ${c.available}/${c.needed}`).join(', ');
-                    btnExtra += ` <span class="cost-chip ${costAvail.ok ? '' : 'is-missing'}">${window.TaskLaunchCosts.formatCostBadge(costRule)}</span>`;
+                    btnExtra += `<span class="cost-chip ${costAvail.ok ? '' : 'is-missing'}">${window.TaskLaunchCosts.formatCostBadge(costRule)}</span>`;
                     btnTitle = `При запуске: ${window.TaskLaunchCosts.formatCostText(costRule)} (на складе: ${costSummary})`;
                     if (!costAvail.ok) {
                         btnClass = 'btn-action btn-missing-cost';
@@ -400,30 +484,37 @@ function renderBuildingControls() {
                     });
                     if (inQueue) {
                         btnClass = 'btn-action btn-in-queue';
-                        btnExtra += ` <span class="cooldown-chip">🔄 В очереди</span>`;
+                        btnExtra += `<span class="cooldown-chip">🔄 В очереди</span>`;
                         btnTitle = `Задача «${t.name}» уже в очереди или выполняется`;
                     } else {
                         const cd = window.TaskCooldowns.getState(t.name, uid);
                         if (cd && cd.active) {
-                            const domKey = `${rule.key}_${b.queue_group_id}_${idx}`;
+                            const domKey = `${rule.key}_${activeBuilding.queue_group_id}_${idx}`;
                             btnClass = 'btn-action btn-cooldown';
-                            btnExtra += ` <span id="cooldown-timer-${domKey}" class="cooldown-chip">⏳ ${cd.formatted}</span>`;
+                            btnExtra += `<span id="cooldown-timer-${domKey}" class="cooldown-chip">⏳ ${cd.formatted}</span>`;
                             btnTitle = `Перезарядка ${rule.label}: осталось ${cd.formatted}`;
                         }
                     }
                 }
 
                 const formattedDur = formatTaskButtonDuration(t.duration);
-                html += `<button type="button" class="${btnClass}" style="font-size: 11px; padding: 6px 8px;" title="${btnTitle}" onclick="quickAddTimer('${safeName}', ${b.queue_group_id}, ${t.duration})">
-                    ${taskIcon} ${t.name}, ${formattedDur}${btnExtra}
+                const stockCount = getTaskWarehouseCount(t.name);
+                html += `<button type="button" class="${btnClass} building-task-btn" title="${btnTitle}" onclick="quickAddTimer('${safeName}', ${activeBuilding.queue_group_id}, ${t.duration})">
+                    <span class="task-btn-main">${taskIcon} ${t.name}</span>
+                    <span class="task-btn-details">
+                        <span class="task-btn-meta">🕰 ${formattedDur}</span>
+                        <span class="task-btn-meta">🎒 x${stockCount}</span>
+                        ${btnExtra}
+                    </span>
                 </button>`;
             });
+            html += '</div>';
         } else {
-            html += `<span style="font-size: 11px; color: #64748b;">(нет задач)</span>`;
+            html += `<div style="font-size: 12px; color: var(--subtle-text);">(нет доступных таймаутов)</div>`;
         }
 
-        html += `</div>`;
-    });
+        html += '</div>';
+    }
 
     container.dataset.ctrlSig = nextCtrlSig;
     container.innerHTML = html;
@@ -441,17 +532,17 @@ function formatTaskButtonDuration(secondsInput) {
     if (totalSec < 86400) {
         const hours = Math.floor(totalSec / 3600);
         const mins = Math.floor((totalSec % 3600) / 60);
-        return `${hours}ч ${String(mins).padStart(2, '0')}м`;
+        return mins > 0 ? `${hours}ч ${mins}м` : `${hours}ч`;
     }
     const days = Math.floor(totalSec / 86400);
     const hours = Math.floor((totalSec % 86400) / 3600);
-    return `${days}д ${hours}ч`;
+    return hours > 0 ? `${days}д ${hours}ч` : `${days}д`;
 }
 
 // Вспомогательный выбор эмодзи по названию (для обратной совместимости)
 function getItemEmoji(name) {
     const lowerName = String(name || '').toLowerCase();
-    if (lowerName.includes('памперс')) return '👶';
+    if (lowerName.includes('памперс')) return '💩';
     if (lowerName.includes('покорм') || lowerName.includes('корм')) return '🍽️';
     if (lowerName.includes('ребен') || lowerName.includes('ребён')) return '👶';
     if (lowerName.includes('сосиск')) return '🌭';
@@ -475,7 +566,7 @@ function formatRemainingCountdown(rem) {
     if (rem >= 3600) {
         const hours = Math.floor(rem / 3600);
         const mins = Math.floor((rem % 3600) / 60);
-        return `${hours}ч ${mins}м`;
+        return mins > 0 ? `${hours}ч ${mins}м` : `${hours}ч`;
     }
     const mins = Math.floor(rem / 60);
     const secs = rem % 60;
@@ -599,6 +690,24 @@ function renderQueues() {
 
 function renderInventory() {
     const container = document.getElementById('inventory-container');
+    const toggleBtn = document.getElementById('warehouse-toggle-btn');
+    const toggleIndicator = document.getElementById('warehouse-toggle-indicator');
+
+    if (toggleBtn) {
+        toggleBtn.classList.toggle('is-open', isWarehouseOpen);
+        toggleBtn.setAttribute('aria-expanded', isWarehouseOpen ? 'true' : 'false');
+    }
+    if (toggleIndicator) {
+        toggleIndicator.textContent = isWarehouseOpen ? '▾' : '▸';
+    }
+    if (!container) return;
+
+    if (!isWarehouseOpen) {
+        container.style.display = 'none';
+        return;
+    }
+
+    container.style.display = 'flex';
     if (!localInventoryData || localInventoryData.length === 0) {
         container.innerHTML = '<div class="badge">Склад пуст</div>';
         return;

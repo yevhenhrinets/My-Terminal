@@ -497,4 +497,193 @@ body {
     background: #fffbeb;
 }
 
+/* Визуальная сетка построек и раскрытая панель таймаутов */
+.buildings-picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 10px;
+}
 
+.building-tile-btn {
+    background: var(--card-bg);
+    color: var(--text-primary);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 12px 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    cursor: pointer;
+    box-shadow: var(--card-shadow);
+    text-align: center;
+    transition: transform 0.12s ease, border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.building-tile-btn:hover {
+    border-color: #38bdf8;
+}
+
+.building-tile-btn:active {
+    transform: scale(0.97);
+}
+
+.building-tile-btn.is-active {
+    border-color: #0284c7;
+    background: rgba(14, 165, 233, 0.14);
+    box-shadow: 0 0 0 2px rgba(2, 132, 199, 0.2);
+}
+
+.building-tile-icon {
+    font-size: 28px;
+    line-height: 1.1;
+}
+
+.building-tile-name {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--text-primary);
+    word-break: break-word;
+    line-height: 1.25;
+}
+
+.building-tasks-panel {
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 12px;
+    padding: 14px;
+    box-shadow: var(--card-shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.building-tasks-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.building-tasks-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--building-name);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.building-tasks-close {
+    background: transparent;
+    color: var(--subtle-text);
+    border: 1px solid var(--card-border);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.building-tasks-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.building-task-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+    font-size: 13px;
+    text-align: left;
+    border-radius: 10px;
+}
+
+.task-btn-main {
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.task-btn-details {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.task-btn-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.22);
+    font-variant-numeric: tabular-nums;
+}
+
+[data-theme="light"] .task-btn-meta,
+.theme-light .task-btn-meta {
+    background: rgba(255, 255, 255, 0.28);
+}
+
+[data-theme="light"] .btn-action.btn-cooldown .task-btn-meta,
+.theme-light .btn-action.btn-cooldown .task-btn-meta,
+[data-theme="light"] .btn-action.btn-in-queue .task-btn-meta,
+.theme-light .btn-action.btn-in-queue .task-btn-meta,
+[data-theme="light"] .btn-action.btn-missing-cost .task-btn-meta,
+.theme-light .btn-action.btn-missing-cost .task-btn-meta {
+    background: rgba(255, 255, 255, 0.72);
+}
+
+/* Кнопка открытия/закрытия склада готовой продукции */
+.warehouse-header {
+    margin: 16px 0 10px 0;
+}
+
+.warehouse-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--card-bg);
+    color: var(--section-title);
+    border: 1px solid var(--card-border);
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 16px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: var(--card-shadow);
+    transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.warehouse-toggle-btn:hover {
+    border-color: var(--section-title);
+}
+
+.warehouse-toggle-btn:active {
+    transform: scale(0.98);
+}
+
+.warehouse-toggle-btn.is-open {
+    border-color: var(--section-title);
+    background: rgba(14, 165, 233, 0.1);
+}
+
+.warehouse-toggle-indicator {
+    font-size: 14px;
+    color: var(--subtle-text);
+}

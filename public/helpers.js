@@ -8072,38 +8072,121 @@ async function updateLoginTimestamp(userId) {
 }
 
 // ==========================================
-// Управление темами оформления (Dark / Light)
+// Управление темами оформления (Light по умолчанию / Dark)
 // ==========================================
-function getCurrentTheme() {
-    return localStorage.getItem('terminal_theme') || 'dark';
+const THEME_STORAGE_KEY = 'terminal_theme';
+const THEME_TS_KEY = 'terminal_theme_ts';
+const THEME_V2_READY_KEY = 'terminal_theme_v2_ready';
+const THEME_V2_CUTOFF_MS = Date.parse('2026-12-17T22:20:00Z');
+
+function ensureThemeV2DefaultMigrated() {
+    try {
+        if (!localStorage.getItem(THEME_V2_READY_KEY)) {
+            localStorage.removeItem(THEME_STORAGE_KEY);
+            localStorage.removeItem(THEME_TS_KEY);
+            localStorage.setItem(THEME_V2_READY_KEY, '1');
+        }
+    } catch (e) {}
 }
 
-async function applyTheme(themeName) {
-    const validTheme = themeName === 'light' ? 'light' : 'dark';
-    
-    // Применяем data-theme и класс на html и body
+function getCurrentTheme() {
+    ensureThemeV2DefaultMigrated();
+    try {
+        const saved = localStorage.getItem(THEME_STORAGE_KEY);
+        if (saved === 'light' || saved === 'dark') return saved;
+    } catch (e) {}
+    return 'light';
+}
+
+function updateThemeMetaTag(validTheme) {
+    if (typeof document === 'undefined') return;
+    try {
+        let meta = document.querySelector('meta[name="theme-color"]');
+        if (!meta && document.head) {
+            meta = document.createElement('meta');
+            meta.setAttribute('name', 'theme-color');
+            document.head.appendChild(meta);
+        }
+        if (meta) {
+            meta.setAttribute('content', validTheme === 'light' ? '#ffffff' : '#0f172a');
+        }
+    } catch (e) {}
+}
+
+async function persistThemeToCloud(validTheme, ts) {
+    try {
+        const user = typeof fetchCurrentUser === 'function' ? await fetchCurrentUser(true) : null;
+        if (!window.supabaseClient || !user || user.isGuest || user.id === 'guest') return;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+        const iso = new Date(ts).toISOString();
+        const tasks = [
+            window.supabaseClient
+                .from('user_settings')
+                .upsert([
+                    { user_id: user.id, theme: validTheme, updated_at: iso }
+                ], { onConflict: 'user_id' })
+                .then(({ error }) => {
+                    if (error) {
+                        return window.supabaseClient
+                            .from('profiles')
+                            .update({ theme: validTheme })
+                            .eq('id', user.id);
+                    }
+                })
+                .catch(() => {})
+        ];
+
+        if (window.supabaseClient.auth && typeof window.supabaseClient.auth.updateUser === 'function') {
+            tasks.push(
+                window.supabaseClient.auth.updateUser({
+                    data: {
+                        terminal_theme_v2: validTheme,
+                        terminal_theme_v2_ts: ts
+                    }
+                }).catch(() => {})
+            );
+        }
+
+        await Promise.allSettled(tasks);
+    } catch (e) {
+        console.warn('Ошибка сохранения темы в БД:', e);
+    }
+}
+
+async function applyTheme(themeName, options = {}) {
+    ensureThemeV2DefaultMigrated();
+    const validTheme = themeName === 'dark' ? 'dark' : 'light';
+    const persistDb = !options || options.persistDb !== false;
+    const explicitTs = Number(options && options.ts) || Date.now();
+
     if (typeof document !== 'undefined') {
         document.documentElement.setAttribute('data-theme', validTheme);
         document.documentElement.classList.toggle('theme-light', validTheme === 'light');
         document.documentElement.classList.toggle('theme-dark', validTheme === 'dark');
-        
+
         if (document.body) {
             document.body.setAttribute('data-theme', validTheme);
             document.body.classList.toggle('theme-light', validTheme === 'light');
             document.body.classList.toggle('theme-dark', validTheme === 'dark');
         }
+        updateThemeMetaTag(validTheme);
     }
-    
-    localStorage.setItem('terminal_theme', validTheme);
 
-    // Оповещаем другие компоненты и iframe
+    try {
+        localStorage.setItem(THEME_STORAGE_KEY, validTheme);
+        if (options && options.ts) {
+            localStorage.setItem(THEME_TS_KEY, String(explicitTs));
+        } else if (persistDb) {
+            localStorage.setItem(THEME_TS_KEY, String(explicitTs));
+        }
+    } catch (e) {}
+
     try {
         window.dispatchEvent(new CustomEvent('themeChanged', { detail: { theme: validTheme } }));
-        // Оповещение родительского окна (если в iframe)
         if (window.parent && window.parent !== window) {
             window.parent.postMessage({ type: 'THEME_CHANGE', theme: validTheme }, '*');
         }
-        // Оповещение дочерних iframe
         document.querySelectorAll('iframe').forEach(frame => {
             try {
                 frame.contentWindow?.postMessage({ type: 'THEME_CHANGE', theme: validTheme }, '*');
@@ -8111,70 +8194,122 @@ async function applyTheme(themeName) {
         });
     } catch (e) {}
 
-    // Сохранение в БД в таблицу user_settings, если пользователь авторизован
-    try {
-        const user = typeof fetchCurrentUser === 'function' ? await fetchCurrentUser() : null;
-        if (window.supabaseClient && user && !user.isGuest && user.id !== 'guest') {
-            window.supabaseClient
-                .from('user_settings')
-                .upsert([
-                    { user_id: user.id, theme: validTheme, updated_at: new Date().toISOString() }
-                ], { onConflict: 'user_id' })
-                .then(({ error }) => {
-                    if (error) {
-                        window.supabaseClient
-                            .from('profiles')
-                            .update({ theme: validTheme })
-                            .eq('id', user.id)
-                            .then(() => {})
-                            .catch(() => {});
-                    }
-                }).catch(() => {});
-        }
-    } catch (e) {
-        console.warn('Ошибка сохранения темы в БД:', e);
+    if (persistDb) {
+        await persistThemeToCloud(validTheme, explicitTs);
     }
+}
+
+let themeCloudSyncInFlight = null;
+
+async function syncThemeFromCloud(sessionHint = null) {
+    if (!window.supabaseClient) return null;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return null;
+    if (themeCloudSyncInFlight) return themeCloudSyncInFlight;
+
+    themeCloudSyncInFlight = (async () => {
+        try {
+            let userId = sessionHint && sessionHint.user ? sessionHint.user.id : null;
+            let meta = sessionHint && sessionHint.user ? sessionHint.user.user_metadata : null;
+
+            if (!userId) {
+                const user = typeof fetchCurrentUser === 'function' ? await fetchCurrentUser(true) : null;
+                if (!user || user.isGuest || user.id === 'guest') return null;
+                userId = user.id;
+            }
+
+            if (!meta && window.supabaseClient.auth && typeof window.supabaseClient.auth.getUser === 'function') {
+                const authRes = await Promise.race([
+                    window.supabaseClient.auth.getUser().then(r => r, () => null),
+                    new Promise(resolve => setTimeout(() => resolve(null), 1800))
+                ]);
+                if (authRes && authRes.data && authRes.data.user) {
+                    meta = authRes.data.user.user_metadata || null;
+                }
+            }
+
+            let cloudTheme = null;
+            let cloudTs = 0;
+
+            if (meta && (meta.terminal_theme_v2 === 'light' || meta.terminal_theme_v2 === 'dark')) {
+                cloudTheme = meta.terminal_theme_v2;
+                cloudTs = Number(meta.terminal_theme_v2_ts) || 0;
+            }
+
+            const settingsRes = await Promise.race([
+                window.supabaseClient
+                    .from('user_settings')
+                    .select('theme,updated_at')
+                    .eq('user_id', userId)
+                    .maybeSingle()
+                    .then(r => r, () => null),
+                new Promise(resolve => setTimeout(() => resolve(null), 1800))
+            ]);
+
+            if (settingsRes && !settingsRes.error && settingsRes.data && (settingsRes.data.theme === 'light' || settingsRes.data.theme === 'dark')) {
+                const sTs = settingsRes.data.updated_at ? Date.parse(settingsRes.data.updated_at) : 0;
+                if (sTs >= THEME_V2_CUTOFF_MS && sTs >= cloudTs) {
+                    cloudTheme = settingsRes.data.theme;
+                    cloudTs = sTs;
+                }
+            }
+
+            if (!cloudTheme) {
+                const profRes = await Promise.race([
+                    window.supabaseClient
+                        .from('profiles')
+                        .select('theme')
+                        .eq('id', userId)
+                        .maybeSingle()
+                        .then(r => r, () => null),
+                    new Promise(resolve => setTimeout(() => resolve(null), 1500))
+                ]);
+                if (profRes && !profRes.error && profRes.data && (profRes.data.theme === 'light' || profRes.data.theme === 'dark')) {
+                    if (cloudTs > 0) {
+                        cloudTheme = profRes.data.theme;
+                    }
+                }
+            }
+
+            if (cloudTheme) {
+                const current = getCurrentTheme();
+                if (cloudTheme !== current) {
+                    await applyTheme(cloudTheme, { persistDb: false, ts: cloudTs || Date.now() });
+                }
+            }
+            return cloudTheme;
+        } catch (e) {
+            return null;
+        }
+    })().finally(() => {
+        themeCloudSyncInFlight = null;
+    });
+
+    return themeCloudSyncInFlight;
 }
 
 async function initTheme() {
     const localTheme = getCurrentTheme();
-    applyTheme(localTheme);
-
-    // Фоновая проверка из Supabase при наличии авторизации
-    try {
-        if (window.supabaseClient) {
-            const user = typeof fetchCurrentUser === 'function' ? await fetchCurrentUser() : null;
-            if (user && !user.isGuest && user.id !== 'guest') {
-                const { data, error } = await window.supabaseClient
-                    .from('user_settings')
-                    .select('theme')
-                    .eq('user_id', user.id)
-                    .maybeSingle();
-
-                if (!error && data && data.theme && data.theme !== localTheme) {
-                    applyTheme(data.theme);
-                }
-            }
-        }
-    } catch (e) {}
+    await applyTheme(localTheme, { persistDb: false });
+    await syncThemeFromCloud();
 }
 
 function toggleThemeGlobal() {
     const current = getCurrentTheme();
     const next = current === 'light' ? 'dark' : 'light';
-    applyTheme(next);
+    applyTheme(next, { persistDb: true });
 }
 
 window.getCurrentTheme = getCurrentTheme;
 window.applyTheme = applyTheme;
 window.initTheme = initTheme;
+window.syncThemeFromCloud = syncThemeFromCloud;
 window.toggleThemeGlobal = toggleThemeGlobal;
 
 if (typeof window !== 'undefined') {
     // Мгновенная синхронизация между вкладками браузера через StorageEvent
     window.addEventListener('storage', (event) => {
-        if (event.key === 'terminal_theme' && event.newValue) {
-            applyTheme(event.newValue);
+        if (event.key === THEME_STORAGE_KEY && event.newValue) {
+            applyTheme(event.newValue, { persistDb: false });
         }
         if (event.key === CACHED_AUTH_USER_KEY || (event.key && event.key.startsWith(USER_HOUSES_STORAGE_PREFIX))) {
             const cached = getCachedAuthUser();
@@ -8188,7 +8323,7 @@ if (typeof window !== 'undefined') {
     // Синхронизация между iframes через postMessage
     window.addEventListener('message', (event) => {
         if (event.data && event.data.type === 'THEME_CHANGE' && event.data.theme) {
-            applyTheme(event.data.theme);
+            applyTheme(event.data.theme, { persistDb: false });
         }
     });
 
@@ -8206,6 +8341,7 @@ if (typeof window !== 'undefined') {
                         if (session.access_token) {
                             cachedSupabaseAccessToken = session.access_token;
                         }
+                        syncThemeFromCloud(session).catch(() => {});
                         if (currentUserCache && !currentUserCache.isGuest && currentUserCache.id === session.user.id) {
                             applyHouseNavVisibility(currentUserCache);
                             return;
@@ -8252,7 +8388,7 @@ if (typeof window !== 'undefined') {
     const BG_ENABLED_KEY = 'terminal_bg_mode_enabled';
     const BG_DISMISSED_KEY = 'terminal_bg_prompt_dismissed';
     const BG_WAKELOCK_PREF_KEY = 'terminal_bg_wakelock_pref';
-    const BG_SW_URL = '/service-worker.js?v=20261207_3';
+    const BG_SW_URL = '/service-worker.js?v=20261217_1';
 
     let deferredInstallPrompt = null;
     let activeWakeLock = null;
@@ -9033,7 +9169,7 @@ if (typeof window !== 'undefined') {
                     } else {
                         localStorage.setItem(ch.key, ch.before);
                     }
-                    if (ch.key === 'terminal_theme') themeRestored = ch.before || 'dark';
+                    if (ch.key === 'terminal_theme') themeRestored = ch.before || 'light';
                     if (ch.key === 'terminal_lang') langRestored = ch.before || 'ru';
                 }
             } catch (e) {}
@@ -9048,7 +9184,7 @@ if (typeof window !== 'undefined') {
 
         // 3. Применяем тему / язык / навигацию / облачную синхронизацию домов и комнат
         if (themeRestored) {
-            await applyTheme(themeRestored).catch(() => {});
+            await applyTheme(themeRestored, { persistDb: true }).catch(() => {});
         }
         if (langRestored && typeof window.I18n !== 'undefined' && typeof window.I18n.setLang === 'function') {
             window.I18n.setLang(langRestored);

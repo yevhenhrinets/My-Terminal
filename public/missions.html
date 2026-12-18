@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-theme="light" class="theme-light">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
@@ -7,9 +7,12 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
     <title>Поручения и Задания — Cloud Terminal</title>
+    <link rel="manifest" href="/manifest.json?v=20261217_1">
+    <meta name="theme-color" content="#ffffff">
+    <script>(function(){try{if(!localStorage.getItem('terminal_theme_v2_ready')){localStorage.removeItem('terminal_theme');localStorage.setItem('terminal_theme_v2_ready','1');}var t=localStorage.getItem('terminal_theme')||'light';document.documentElement.setAttribute('data-theme',t);document.documentElement.classList.toggle('theme-light',t==='light');document.documentElement.classList.toggle('theme-dark',t==='dark');var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',t==='light'?'#ffffff':'#0f172a');}catch(e){document.documentElement.setAttribute('data-theme','light');document.documentElement.classList.add('theme-light');}})();</script>
     
-    <link rel="stylesheet" href="/style.css?v=20261202_1">
-    <link rel="stylesheet" href="/dashboard.css?v=20261202_1">
+    <link rel="stylesheet" href="/style.css?v=20261217_1">
+    <link rel="stylesheet" href="/dashboard.css?v=20261217_1">
     
     <style>
         :root {
@@ -388,21 +391,27 @@
         .drag-handle {
             cursor: grab;
             color: var(--text-muted);
-            padding: 8px 10px;
-            min-width: 34px;
-            min-height: 36px;
+            padding: 2px;
+            min-width: 17px;
+            min-height: 18px;
+            width: 17px;
+            height: 18px;
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 19px;
+            font-size: 12px;
             line-height: 1;
-            touch-action: none;
+            touch-action: pan-y;
             user-select: none;
             -webkit-user-select: none;
             -webkit-touch-callout: none;
-            border-radius: 6px;
+            border-radius: 4px;
             flex-shrink: 0;
             transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+        }
+
+        .drag-handle.is-drag-locked {
+            touch-action: none;
         }
 
         .mission-item:hover .drag-handle,
@@ -910,10 +919,12 @@
                 cursor: default;
             }
             .drag-handle {
-                min-width: 42px;
-                min-height: 44px;
-                padding: 10px 12px;
-                font-size: 20px;
+                min-width: 21px;
+                min-height: 22px;
+                width: 21px;
+                height: 22px;
+                padding: 2px;
+                font-size: 13px;
                 background: rgba(56, 189, 248, 0.08);
                 border: 1px solid rgba(56, 189, 248, 0.22);
                 color: var(--accent-blue);
@@ -988,7 +999,7 @@
 
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="/api.js?v=20261204_1"></script>
-    <script src="/helpers.js?v=20261207_3"></script>
+    <script src="/helpers.js?v=20261217_1"></script>
     <script src="/localization.js?v=20261204_1"></script>
     <script src="/missions-store.js?v=20261204_1"></script>
 </head>
@@ -2252,26 +2263,16 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
     }
 
     function attachSortablePointerHandler(item, container) {
-        const HOLD_TO_DRAG_MS = 90;
+        const MOUSE_HOLD_TO_DRAG_MS = 90;
+        const TOUCH_HOLD_TO_DRAG_MS = 140;
 
-        item.addEventListener('pointerdown', (e) => {
-            if (e.button !== 0 && e.pointerType !== 'touch') return;
-            const targetEl = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
-            if (!targetEl || targetEl.closest('button, a, input, textarea, select')) return;
-
-            const handleEl = targetEl.closest('.drag-handle');
-            const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
-            // На телефоне/сенсоре перетаскивание работает строго за ползунок ⠿, чтобы не мешать обычному скроллу
-            if (isTouch && !handleEl) return;
+        const beginSession = ({ isTouch, pointerId = null, touchId = null, handleEl = null, startX, startY }) => {
             const itemIsDaily = item.dataset.daily === '1';
             const sameGroupItems = Array.from(container.querySelectorAll('.mission-item')).filter(el => (el.dataset.daily === '1') === itemIsDaily);
-            if (sameGroupItems.length < 2) return;
+            if (sameGroupItems.length < 2) return null;
 
-            const MOVE_CANCEL_HOLD_PX = isTouch ? 10 : 8;
-            const pointerId = e.pointerId;
+            const MOVE_CANCEL_HOLD_PX = isTouch ? 7 : 8;
             const captureTarget = handleEl || item;
-            const startX = e.clientX;
-            const startY = e.clientY;
             let cardRect = item.getBoundingClientRect();
             let offsetX = startX - cardRect.left;
             let offsetY = startY - cardRect.top;
@@ -2289,48 +2290,6 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
             if (isTouch && handleEl) {
                 handleEl.classList.add('is-touch-pressed');
             }
-
-            const preventTouchScroll = (touchEv) => {
-                if (isTouch && dragStarted && touchEv.cancelable) {
-                    touchEv.preventDefault();
-                }
-            };
-
-            const startDrag = () => {
-                cardRect = item.getBoundingClientRect();
-                offsetX = lastClientX - cardRect.left;
-                offsetY = lastClientY - cardRect.top;
-                dragStarted = true;
-                isActivelyDragging = true;
-
-                if (isTouch) {
-                    try {
-                        if (navigator.vibrate) navigator.vibrate(15);
-                    } catch (_) {}
-                    if (handleEl) {
-                        handleEl.addEventListener('touchmove', preventTouchScroll, { passive: false });
-                    }
-                    window.addEventListener('touchmove', preventTouchScroll, { passive: false });
-                }
-                try {
-                    captureTarget.setPointerCapture(pointerId);
-                } catch (_) {}
-
-                placeholder = document.createElement('div');
-                placeholder.className = 'mission-item drag-placeholder';
-                placeholder.style.height = `${cardRect.height}px`;
-                placeholder.style.boxSizing = 'border-box';
-
-                container.insertBefore(placeholder, item);
-
-                item.classList.add('drag-floating');
-                item.style.width = `${cardRect.width}px`;
-                item.style.height = `${cardRect.height}px`;
-                item.style.left = `${cardRect.left}px`;
-                item.style.top = `${cardRect.top}px`;
-
-                document.body.classList.add('is-dragging-mission');
-            };
 
             const swapWithFlip = (insertBeforeEl) => {
                 const siblings = Array.from(container.querySelectorAll('.mission-item:not(.drag-floating):not(.drag-placeholder)'));
@@ -2361,7 +2320,6 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
 
             const updatePositionAtPointer = (clientX, clientY) => {
                 const currentTop = clientY - offsetY;
-                // На телефоне двигаем карточку ровно по вертикали внутри колонки, чтобы не уезжала за край экрана
                 const currentLeft = isTouch ? cardRect.left : (clientX - offsetX);
                 item.style.top = `${currentTop}px`;
                 item.style.left = `${currentLeft}px`;
@@ -2413,6 +2371,105 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                 scrollRaf = requestAnimationFrame(autoScrollStep);
             };
 
+            const startDrag = () => {
+                cardRect = item.getBoundingClientRect();
+                offsetX = lastClientX - cardRect.left;
+                offsetY = lastClientY - cardRect.top;
+                dragStarted = true;
+                isActivelyDragging = true;
+
+                if (isTouch) {
+                    try {
+                        if (navigator.vibrate) navigator.vibrate(15);
+                    } catch (_) {}
+                    if (handleEl) {
+                        handleEl.classList.add('is-drag-locked');
+                    }
+                } else if (pointerId !== null) {
+                    try {
+                        captureTarget.setPointerCapture(pointerId);
+                    } catch (_) {}
+                }
+
+                placeholder = document.createElement('div');
+                placeholder.className = 'mission-item drag-placeholder';
+                placeholder.style.height = `${cardRect.height}px`;
+                placeholder.style.boxSizing = 'border-box';
+
+                container.insertBefore(placeholder, item);
+
+                item.classList.add('drag-floating');
+                item.style.width = `${cardRect.width}px`;
+                item.style.height = `${cardRect.height}px`;
+                item.style.left = `${cardRect.left}px`;
+                item.style.top = `${cardRect.top}px`;
+
+                document.body.classList.add('is-dragging-mission');
+            };
+
+            const onPointerMove = (moveEvent) => {
+                if (sessionEnded || moveEvent.pointerId !== pointerId) return;
+                lastClientX = moveEvent.clientX;
+                lastClientY = moveEvent.clientY;
+                if (!dragStarted) {
+                    if (!holdReady && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= MOVE_CANCEL_HOLD_PX) {
+                        cleanup(false);
+                    }
+                    return;
+                }
+                if (moveEvent.cancelable) moveEvent.preventDefault();
+                updatePositionAtPointer(moveEvent.clientX, moveEvent.clientY);
+            };
+
+            const onPointerUp = (upEvent) => {
+                if (upEvent.pointerId !== pointerId) return;
+                cleanup(true);
+            };
+
+            const onPointerCancel = (cancelEvent) => {
+                if (cancelEvent.pointerId !== pointerId) return;
+                cleanup(false);
+            };
+
+            const findTrackedTouch = (touchList) => {
+                if (!touchList) return null;
+                for (let i = 0; i < touchList.length; i++) {
+                    if (touchList[i].identifier === touchId) return touchList[i];
+                }
+                return null;
+            };
+
+            const onTouchMove = (touchEv) => {
+                if (sessionEnded) return;
+                const t = findTrackedTouch(touchEv.touches) || findTrackedTouch(touchEv.changedTouches);
+                if (!t) return;
+                lastClientX = t.clientX;
+                lastClientY = t.clientY;
+                if (!dragStarted) {
+                    if (!holdReady && Math.hypot(t.clientX - startX, t.clientY - startY) >= MOVE_CANCEL_HOLD_PX) {
+                        // Пользователь сразу потянул — отменяем удержание и отдаём жест обычному скроллу страницы
+                        cleanup(false);
+                    }
+                    return;
+                }
+                if (touchEv.cancelable) touchEv.preventDefault();
+                updatePositionAtPointer(t.clientX, t.clientY);
+            };
+
+            const onTouchEnd = (touchEv) => {
+                const t = findTrackedTouch(touchEv.changedTouches);
+                if (!t && touchEv.touches && touchEv.touches.length > 0) return;
+                cleanup(dragStarted);
+            };
+
+            const onTouchCancel = () => {
+                cleanup(false);
+            };
+
+            const onKeyDown = (keyEvent) => {
+                if (keyEvent.key === 'Escape') cleanup(false);
+            };
+
             const cleanup = (commit) => {
                 if (sessionEnded) return;
                 sessionEnded = true;
@@ -2420,20 +2477,26 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                     clearTimeout(holdTimer);
                     holdTimer = null;
                 }
-                window.removeEventListener('pointermove', onPointerMove);
-                window.removeEventListener('pointerup', onPointerUp);
-                window.removeEventListener('pointercancel', onPointerCancel);
-                window.removeEventListener('touchmove', preventTouchScroll);
+                if (isTouch) {
+                    window.removeEventListener('touchmove', onTouchMove);
+                    window.removeEventListener('touchend', onTouchEnd);
+                    window.removeEventListener('touchcancel', onTouchCancel);
+                } else {
+                    window.removeEventListener('pointermove', onPointerMove);
+                    window.removeEventListener('pointerup', onPointerUp);
+                    window.removeEventListener('pointercancel', onPointerCancel);
+                }
                 window.removeEventListener('keydown', onKeyDown);
                 if (handleEl) {
-                    handleEl.removeEventListener('touchmove', preventTouchScroll);
-                    handleEl.classList.remove('is-touch-pressed');
+                    handleEl.classList.remove('is-touch-pressed', 'is-drag-locked');
                 }
-                try {
-                    if (captureTarget.hasPointerCapture && captureTarget.hasPointerCapture(pointerId)) {
-                        captureTarget.releasePointerCapture(pointerId);
-                    }
-                } catch (_) {}
+                if (!isTouch && pointerId !== null) {
+                    try {
+                        if (captureTarget.hasPointerCapture && captureTarget.hasPointerCapture(pointerId)) {
+                            captureTarget.releasePointerCapture(pointerId);
+                        }
+                    } catch (_) {}
+                }
                 if (scrollRaf) cancelAnimationFrame(scrollRaf);
 
                 if (!dragStarted) return;
@@ -2472,40 +2535,18 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                 }
             };
 
-            const onPointerMove = (moveEvent) => {
-                if (sessionEnded || moveEvent.pointerId !== pointerId) return;
-                lastClientX = moveEvent.clientX;
-                lastClientY = moveEvent.clientY;
-                if (!dragStarted) {
-                    if (!holdReady) {
-                        const dist = Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY);
-                        if (dist >= MOVE_CANCEL_HOLD_PX) {
-                            cleanup(false);
-                        }
-                    }
-                    return;
-                }
-                if (moveEvent.cancelable) moveEvent.preventDefault();
-                updatePositionAtPointer(moveEvent.clientX, moveEvent.clientY);
-            };
-
-            const onPointerUp = (upEvent) => {
-                if (upEvent.pointerId !== pointerId) return;
-                cleanup(true);
-            };
-            const onPointerCancel = (cancelEvent) => {
-                if (cancelEvent.pointerId !== pointerId) return;
-                cleanup(false);
-            };
-            const onKeyDown = (keyEvent) => {
-                if (keyEvent.key === 'Escape') cleanup(false);
-            };
-
-            window.addEventListener('pointermove', onPointerMove, { passive: false });
-            window.addEventListener('pointerup', onPointerUp);
-            window.addEventListener('pointercancel', onPointerCancel);
+            if (isTouch) {
+                window.addEventListener('touchmove', onTouchMove, { passive: false });
+                window.addEventListener('touchend', onTouchEnd, { passive: true });
+                window.addEventListener('touchcancel', onTouchCancel, { passive: true });
+            } else {
+                window.addEventListener('pointermove', onPointerMove, { passive: false });
+                window.addEventListener('pointerup', onPointerUp);
+                window.addEventListener('pointercancel', onPointerCancel);
+            }
             window.addEventListener('keydown', onKeyDown);
 
+            const holdMs = isTouch ? TOUCH_HOLD_TO_DRAG_MS : MOUSE_HOLD_TO_DRAG_MS;
             holdTimer = setTimeout(() => {
                 holdTimer = null;
                 if (sessionEnded || dragStarted) return;
@@ -2517,7 +2558,38 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
                 startDrag();
                 scrollRaf = requestAnimationFrame(autoScrollStep);
                 updatePositionAtPointer(lastClientX, lastClientY);
-            }, HOLD_TO_DRAG_MS);
+            }, holdMs);
+        };
+
+        const handleEl = item.querySelector('.drag-handle');
+        if (handleEl) {
+            handleEl.addEventListener('touchstart', (e) => {
+                if (isActivelyDragging || !e.touches || e.touches.length !== 1) return;
+                const t = e.touches[0];
+                beginSession({
+                    isTouch: true,
+                    touchId: t.identifier,
+                    handleEl,
+                    startX: t.clientX,
+                    startY: t.clientY
+                });
+            }, { passive: true });
+        }
+
+        item.addEventListener('pointerdown', (e) => {
+            if (e.pointerType === 'touch') return;
+            if (e.button !== 0) return;
+            const targetEl = e.target && e.target.nodeType === 1 ? e.target : e.target?.parentElement;
+            if (!targetEl || targetEl.closest('button, a, input, textarea, select')) return;
+
+            const hEl = targetEl.closest('.drag-handle');
+            beginSession({
+                isTouch: false,
+                pointerId: e.pointerId,
+                handleEl: hEl,
+                startX: e.clientX,
+                startY: e.clientY
+            });
         });
     }
 
@@ -2636,7 +2708,7 @@ using (auth.uid() = id or public.is_missions_admin());</textarea>
 <script>
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js?v=20261207_3', { updateViaCache: 'none' })
+        navigator.serviceWorker.register('/service-worker.js?v=20261217_1', { updateViaCache: 'none' })
             .then((reg) => {
                 if (reg && typeof reg.update === 'function') reg.update().catch(() => {});
             })

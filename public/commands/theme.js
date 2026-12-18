@@ -26,7 +26,7 @@ CommandRegistry.register({
 
         const currentTheme = (typeof window.getCurrentTheme === 'function')
             ? window.getCurrentTheme()
-            : (localStorage.getItem('terminal_theme') || 'dark');
+            : (localStorage.getItem('terminal_theme') || 'light');
 
         const isBareGeneric = (fullCmd === 'theme' || fullCmd === 'тема') && !rawText;
         if (isBareGeneric) {
